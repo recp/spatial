@@ -306,6 +306,14 @@ spatial__alloc_slot(spatial_space_t * __restrict space) {
   return slot;
 }
 
+/* a matrix write already populated the local pose slots. a later local
+ * edit, including a direct SoA write, makes them independent again. */
+enum {
+  spatial_matrix_dirty = 1u << 9,
+  spatial_dirty_mask   = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD
+                         | spatial_matrix_dirty
+};
+
 /* Dirty push with dedupe. Sets the requested dirty flag and:
  *   - if this node is already tracked (own flag set) → just OR in flag, skip push
  *   - if any ancestor is already tracked → set flag, skip push (ancestor covers us)
@@ -316,12 +324,11 @@ void
 spatial__push_dirty(spatial_space_t * __restrict space,
                     spatial_node_t                handle,
                     uint32_t                      dirty_flag) {
-  const uint32_t dirty_mask = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD;
-  uint32_t       idx = handle.index;
   spatial_node_t a;
+  uint32_t       idx = handle.index;
 
   /* Self already tracked? */
-  if (space->flags[idx] & dirty_mask) {
+  if (space->flags[idx] & spatial_dirty_mask) {
     space->flags[idx] |= dirty_flag;
     return;
   }
@@ -330,7 +337,7 @@ spatial__push_dirty(spatial_space_t * __restrict space,
   a = space->parents[idx];
   while (!spatial_node_is_null(a)) {
     if (SPATIAL_UNLIKELY(a.index >= space->capacity)) break;
-    if (space->flags[a.index] & dirty_mask) {
+    if (space->flags[a.index] & spatial_dirty_mask) {
       space->flags[idx] |= dirty_flag;  /* mark for traversal */
       return;
     }
@@ -440,8 +447,7 @@ void
 spatial_node_mark_dirty_mt(spatial_space_t *space,
                            spatial_node_t   handle,
                            uint32_t         dirty_flag) {
-  const uint32_t dirty_mask = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD;
-  uint32_t       old_flags, slot;
+  uint32_t old_flags, slot;
 
   /* Atomic fetch_or returns the prior value. The thread that transitions
    * flags from "no dirty" to "dirty" is the unique publisher of this
@@ -449,7 +455,7 @@ spatial_node_mark_dirty_mt(spatial_space_t *space,
    * dirty bits and skip the append. This guarantees each node appears
    * at most once in dirty_roots even under concurrent mark_dirty_mt. */
   old_flags = SPATIAL_ATOMIC_FETCH_OR_U32(&space->flags[handle.index], dirty_flag);
-  if (old_flags & dirty_mask) return;  /* someone else pushed */
+  if (old_flags & spatial_dirty_mask) return;  /* someone else pushed */
 
   slot = SPATIAL_ATOMIC_FETCH_ADD_U32(&space->dirty_count, 1u);
   /* Caller must reserve capacity via spatial_space_reserve_dirty. */
@@ -714,8 +720,15 @@ spatial_node_get_world_matrix(const spatial_space_t * __restrict space,
 SPATIAL_EXPORT
 uint32_t
 spatial_node_get_flags(const spatial_space_t *space, spatial_node_t handle) {
+  uint32_t flags;
+
   if (!spatial_node_valid(space, handle)) return 0;
-  return space->flags[handle.index];
+
+  flags = space->flags[handle.index];
+  if (flags & spatial_matrix_dirty)
+    flags = (flags & ~spatial_matrix_dirty) | SPATIAL_NODE_DIRTY_LOCAL;
+
+  return flags;
 }
 
 SPATIAL_EXPORT
@@ -768,7 +781,7 @@ spatial_node_set_matrix(spatial_space_t * __restrict space,
   space->local_scales[handle.index][3]    = 0.0f;
 
   space->flags[handle.index] |= SPATIAL_NODE_HAS_MATRIX;
-  spatial__push_dirty(space, handle, SPATIAL_NODE_DIRTY_LOCAL);
+  spatial__push_dirty(space, handle, spatial_matrix_dirty);
 }
 
 SPATIAL_EXPORT
@@ -812,7 +825,6 @@ spatial__traverse_iter(spatial_space_t      *space,
 
   spatial__trav_t *stack;
   uint32_t         sp = 0;
-  const uint32_t   dirty_mask = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD;
 
   if (!spatial_node_valid(space, start)) return;
 
@@ -868,12 +880,18 @@ spatial__traverse_iter(spatial_space_t      *space,
         matrix = world;
       }
 
-      /* translation leaves rotation and scale intact. a pending physics
-       * write can change the pose before its matrix has been refreshed. */
-      if ((space->flags[idx] & SPATIAL_NODE_WORLD_FROM_MATRIX)
-          && !(flags & SPATIAL_NODE_DIRTY_WORLD)
-          && matrix[0][0] == space->world_matrices[idx][0][0]
-          && !memcmp(matrix, space->world_matrices[idx], 3u * sizeof(vec4))) {
+      /* only an uncomposed override still has the setter's decomposition.
+       * translation alone can instead reuse an up-to-date world basis. */
+      if ((flags & spatial_matrix_dirty) && !(flags & SPATIAL_NODE_DIRTY_LOCAL)
+          && matrix != world) {
+        glm_mat4_copy(matrix, space->world_matrices[idx]);
+        glm_vec3_copy(matrix[3], space->world_positions[idx]);
+        glm_quat_copy(space->local_rotations[idx], space->world_rotations[idx]);
+        glm_vec4_copy(space->local_scales[idx], space->world_scales[idx]);
+      } else if ((space->flags[idx] & SPATIAL_NODE_WORLD_FROM_MATRIX)
+                 && !(flags & SPATIAL_NODE_DIRTY_WORLD)
+                 && matrix[0][0] == space->world_matrices[idx][0][0]
+                 && !memcmp(matrix, space->world_matrices[idx], 3u * sizeof(vec4))) {
         glm_vec4_copy(matrix[3], space->world_matrices[idx][3]);
         glm_vec3_copy(matrix[3], space->world_positions[idx]);
       } else {
@@ -908,7 +926,7 @@ spatial__traverse_iter(spatial_space_t      *space,
       }
 
       changed = e.parent_changed
-             || (flags & dirty_mask)
+             || (flags & spatial_dirty_mask)
              || spatial__pose_slots_differ(space->world_positions[idx],
                                            space->world_rotations[idx],
                                            space->world_scales[idx],
@@ -923,7 +941,7 @@ spatial__traverse_iter(spatial_space_t      *space,
       }
     }
 
-    space->flags[idx] = flags & ~dirty_mask;
+    space->flags[idx] = flags & ~spatial_dirty_mask;
 
     /* push children */
     child = space->first_children[idx];
@@ -1100,9 +1118,7 @@ spatial_space_set_parallel_threshold(spatial_space_t *space, uint32_t min_dirty_
 static
 void
 spatial__compact_dirty(spatial_space_t *space) {
-  const uint32_t dirty_mask = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD;
-  uint32_t       write = 0;
-  uint32_t       i;
+  uint32_t write = 0, i;
 
   for (i = 0; i < space->dirty_count; i++) {
     spatial_node_t n = space->dirty_roots[i];
@@ -1114,7 +1130,7 @@ spatial__compact_dirty(spatial_space_t *space) {
     a = space->parents[n.index];
     while (!spatial_node_is_null(a)) {
       if (a.index >= space->capacity) break;
-      if (space->flags[a.index] & dirty_mask) { redundant = true; break; }
+      if (space->flags[a.index] & spatial_dirty_mask) { redundant = true; break; }
       a = space->parents[a.index];
     }
     if (!redundant) {

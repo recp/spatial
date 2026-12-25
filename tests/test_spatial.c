@@ -321,6 +321,66 @@ TEST(matrix_override) {
   spatial_space_destroy(s);
 }
 
+TEST(matrix_pose_writes) {
+  spatial_pose_t   pose = SPATIAL_POSE_IDENTITY;
+  spatial_pose_t   local, world;
+  mat4             matrix = GLM_MAT4_IDENTITY_INIT;
+  mat4             identity = GLM_MAT4_IDENTITY_INIT;
+  spatial_space_t *s;
+  spatial_node_t   parent, child;
+  uint32_t         flags;
+
+  CHECK((s = spatial_space_create(8u)));
+  parent = spatial_node_create(s, SPATIAL_NODE_NULL, NULL);
+  child  = spatial_node_create(s, parent, NULL);
+  spatial_update(s);
+
+  matrix[1][0] = -0.75f;
+  matrix[3][2] =  5.0f;
+  spatial_node_set_matrix(s, child, matrix);
+  flags = spatial_node_get_flags(s, child);
+  CHECK(flags & SPATIAL_NODE_DIRTY_LOCAL);
+  CHECK(spatial_node_get_local(s, child, &local));
+  CHECK(spatial_node_get_world(s, child, &world));
+  CHECK_FLOAT(world.position[2], 0.0f);
+
+  /* a matrix edit can precede a second dirty mark and a dirty ancestor. */
+  spatial_node_mark_dirty_mt(s, child, SPATIAL_NODE_DIRTY_WORLD);
+  CHECK(s->dirty_count == 1u);
+  spatial_node_set_matrix(s, parent, identity);
+  spatial_update(s);
+  CHECK(spatial_node_get_world(s, child, &world));
+  CHECK_FLOAT(world.position[2], 5.0f);
+  CHECK_FLOAT(world.scale[1], 1.25f);
+  CHECK_FLOAT(world.rotation[2], local.rotation[2]);
+  CHECK(!(spatial_node_get_flags(s, child) & SPATIAL_NODE_DIRTY_LOCAL));
+
+  /* editing the fallback pose must not replace an active override. */
+  pose.scale[1] = 8.0f;
+  matrix[1][0] = 0.0f;
+  matrix[1][1] = 3.0f;
+  spatial_node_set_matrix(s, child, matrix);
+  spatial_node_set_local(s, child, &pose);
+  spatial_update(s);
+  CHECK(spatial_node_get_world(s, child, &world));
+  CHECK_FLOAT(world.scale[1], 3.0f);
+
+  matrix[1][1] = 4.0f;
+  spatial_node_set_matrix(s, child, matrix);
+  s->local_scales[child.index][1] = 7.0f;
+  spatial_node_mark_dirty_mt(s, child, SPATIAL_NODE_DIRTY_LOCAL);
+  CHECK(s->dirty_count == 1u);
+  spatial_update(s);
+  CHECK(spatial_node_get_world(s, child, &world));
+  CHECK_FLOAT(world.scale[1], 4.0f);
+
+  spatial_node_clear_matrix(s, child);
+  spatial_update(s);
+  CHECK(spatial_node_get_world(s, child, &world));
+  CHECK_FLOAT(world.scale[1], 7.0f);
+  spatial_space_destroy(s);
+}
+
 TEST(update_version_bumps) {
   spatial_space_t *s  = spatial_space_create(8);
   uint64_t         v0 = s->update_version;
@@ -702,6 +762,7 @@ int main(void) {
   RUN(deep_hierarchy);
   RUN(invalid_handle_safe);
   RUN(matrix_override);
+  RUN(matrix_pose_writes);
   RUN(inherited_matrix);
   RUN(matrix_and_physics);
   RUN(update_version_bumps);
