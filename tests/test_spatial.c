@@ -241,9 +241,10 @@ TEST(inherited_matrix) {
 
 TEST(matrix_override) {
   spatial_space_t *s      = spatial_space_create(8);
-  spatial_pose_t   base   = SPATIAL_POSE_IDENTITY;
-  spatial_node_t   parent, child;
   mat4             skew, world;
+  spatial_pose_t   base = SPATIAL_POSE_IDENTITY;
+  spatial_pose_t   actual, expected;
+  spatial_node_t   parent, child;
   uint32_t         flags;
 
   base.position[1] = 10.0f;
@@ -266,6 +267,32 @@ TEST(matrix_override) {
   CHECK_FLOAT(world[3][0], 5.0f);
   CHECK_FLOAT(world[3][1], 10.0f);
   CHECK_FLOAT(world[1][0], 0.5f);
+
+  /* translate a sheared child through its parent. */
+  base.position[1] = -3.0f;
+  spatial_node_set_local(s, parent, &base);
+  spatial_update(s);
+  CHECK(spatial_node_get_world(s, child, &actual));
+  CHECK_FLOAT(actual.position[1], -3.0f);
+  CHECK_FLOAT(actual.scale[1], sqrtf(1.25f));
+
+  /* physics can release a pose in the same step it writes it. */
+  base.scale[1] = 6.0f;
+  spatial_node_set_world_physics(s, child, &base);
+  spatial_node_set_physics_authority(s, child, false);
+  spatial_update(s);
+  CHECK(spatial_node_get_world(s, child, &actual));
+  CHECK_FLOAT(actual.scale[1], sqrtf(1.25f));
+
+  skew[0][0] = 2.0f;
+  skew[1][0] = -0.5f;
+  spatial_node_set_matrix(s, child, skew);
+  spatial_update(s);
+  CHECK(spatial_node_get_world_matrix(s, child, world));
+  spatial_mat4_to_pose(world, &expected);
+  CHECK(spatial_node_get_world(s, child, &actual));
+  CHECK_FLOAT(actual.scale[0], expected.scale[0]);
+  CHECK_FLOAT(actual.rotation[2], expected.rotation[2]);
 
   /* Clear override -> falls back to pose path. */
   spatial_node_clear_matrix(s, child);

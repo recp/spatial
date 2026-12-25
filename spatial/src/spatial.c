@@ -844,8 +844,9 @@ spatial__traverse_iter(spatial_space_t      *space,
     } else if (SPATIAL_UNLIKELY((flags & SPATIAL_NODE_HAS_MATRIX)
                                 || (!spatial_node_is_null(parent)
                                     && (space->flags[parent.index] & SPATIAL_NODE_WORLD_FROM_MATRIX)))) {
-      mat4  local;
-      mat4 *matrix;
+      mat4           local, world;
+      spatial_pose_t wp;
+      mat4          *matrix;
 
       /* composing from a decomposed parent pose would lose shear. */
       if (flags & SPATIAL_NODE_HAS_MATRIX) {
@@ -859,22 +860,29 @@ spatial__traverse_iter(spatial_space_t      *space,
       }
 
       if (spatial_node_is_null(parent))
-        glm_mat4_copy(*matrix, space->world_matrices[idx]);
+        glm_mat4_copy(*matrix, world);
       else
-        glm_mat4_mul(space->world_matrices[parent.index], *matrix, space->world_matrices[idx]);
+        glm_mat4_mul(space->world_matrices[parent.index], *matrix, world);
 
-      flags |= SPATIAL_NODE_WORLD_FROM_MATRIX;
-
-      /* best-effort decompose world mat into world pose */
-      {
-        spatial_pose_t wp;
-        spatial_mat4_to_pose(space->world_matrices[idx], &wp);
+      /* translation leaves rotation and scale intact. a pending physics
+       * write can change the pose before its matrix has been refreshed. */
+      if ((space->flags[idx] & SPATIAL_NODE_WORLD_FROM_MATRIX)
+          && !(flags & SPATIAL_NODE_DIRTY_WORLD)
+          && world[0][0] == space->world_matrices[idx][0][0]
+          && !memcmp(world, space->world_matrices[idx], 3u * sizeof(vec4))) {
+        glm_vec4_copy(world[3], space->world_matrices[idx][3]);
+        glm_vec3_copy(world[3], space->world_positions[idx]);
+      } else {
+        glm_mat4_copy(world, space->world_matrices[idx]);
+        spatial_mat4_to_pose(world, &wp);
         glm_vec3_copy(wp.position, space->world_positions[idx]);
-        space->world_positions[idx][3] = 0.0f;
         glm_quat_copy(wp.rotation, space->world_rotations[idx]);
-        glm_vec3_copy(wp.scale,    space->world_scales[idx]);
-        space->world_scales[idx][3]    = 0.0f;
+        glm_vec3_copy(wp.scale, space->world_scales[idx]);
+        space->world_scales[idx][3] = 0.0f;
       }
+
+      space->world_positions[idx][3] = 0.0f;
+      flags |= SPATIAL_NODE_WORLD_FROM_MATRIX;
       space->versions[idx]++;
       changed = true;
     } else {
