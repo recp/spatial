@@ -28,6 +28,13 @@ void spatial_update(spatial_space_t *space);
 - `space->update_version` has incremented by 1.
 - `space->dirty_roots` is empty and `dirty_count == 0`.
 
+## Consuming dirty roots
+
+In 3D, capture the dirty roots before calling `spatial_update` and read world
+poses after it returns. A consumer that missed an update must check its own
+snapshot. Compare `destroy_version` as well. It advances once per destroyed
+node, including descendants, even if the slots are immediately reused.
+
 ## Algorithm
 
 The pseudocode below is recursive for readability; conformant

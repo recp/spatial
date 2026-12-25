@@ -80,6 +80,10 @@ typedef struct spatial_space_t {
 
   uint64_t         update_version;
   uint32_t         space_flags;
+
+  /* dirty roots describe live subtrees. deletion also invalidates snapshots
+     when a freed slot is reused before the next update. */
+  uint64_t         destroy_version;
 } spatial_space_t;
 
 /* Lifecycle */

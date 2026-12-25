@@ -600,6 +600,8 @@ spatial_node_destroy(spatial_space_t * __restrict space, spatial_node_t handle) 
   }
 
   space->flags[handle.index] = 0;
+  space->destroy_version++;
+
   /* thread free-list through parent.index */
   space->parents[handle.index] = (spatial_node_t){ .index = space->free_head, .generation = 0 };
   space->free_head = handle.index;

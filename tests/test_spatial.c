@@ -101,14 +101,23 @@ TEST(generation_reuse) {
   old_index = a.index;
   old_gen   = a.generation;
 
+  CHECK(s->destroy_version == 0);
   spatial_node_destroy(s, a);
   CHECK(!spatial_node_valid(s, a));
+  CHECK(s->destroy_version == 1);
 
   b = spatial_node_create(s, SPATIAL_NODE_NULL, NULL);
   CHECK(b.index == old_index);
   CHECK(b.generation != old_gen);
   CHECK(spatial_node_valid(s, b));
   CHECK(!spatial_node_valid(s, a));
+
+  spatial_node_destroy(s, a);
+  spatial_update(s);
+  CHECK(s->destroy_version == 1);
+  spatial_node_create(s, b, NULL);
+  spatial_node_destroy(s, b);
+  CHECK(s->destroy_version == 3);
 
   spatial_space_destroy(s);
 }
