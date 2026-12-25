@@ -226,9 +226,9 @@ spatial_node_local_scale(const spatial_space_t *s, spatial_node_t h) {
 /* Update */
 SPATIAL_EXPORT void spatial_update(spatial_space_t *space);
 
-/* Enable parallel spatial_update. Pass thread_count=0 to use hardware
-   concurrency. Must be called before the first parallel-capable update.
-   Sequential updates still work after enabling (single dirty root, etc.). */
+/* Enable parallel spatial_update before the first parallel-capable update.
+   thread_count includes the calling thread. Pass 0 for hardware concurrency
+   or 1 to use only the caller. Single dirty roots still run sequentially. */
 SPATIAL_EXPORT void spatial_space_enable_parallel(spatial_space_t *space,
                                                   uint32_t         thread_count);
 

@@ -34,6 +34,8 @@ SPATIAL_EXPORT void spatial_space_enable_parallel(spatial_space_t *space,
 ```
 
 - Lazy; must be called once before the first multi-root update
+- `thread_count` includes the thread calling `spatial_update`. A count of
+  four uses three background threads. A count of one uses only the caller.
 - `thread_count == 0` picks hardware concurrency (at least 2)
 - No-op if already enabled
 - Pool is torn down by `spatial_space_destroy`
@@ -83,10 +85,12 @@ the chunk size once per dispatch after compaction. It divides the root
 count by the worker count and then by eight, rounding down at each step,
 with a minimum of eight roots. The last range may be shorter.
 
-A worker reports its completed root count and claims its next range
-under the same mutex. It releases the mutex before traversal. The caller
-waits for the completed count to reach the total, including the final
-partial range. Each worker traverses the subtrees in its assigned range
+The caller wakes the background workers and starts taking ranges itself.
+All participants report completed roots and claim the next range under the
+same mutex. They release the mutex before traversal. The caller waits only
+when all ranges have been claimed and a background worker still has work
+in flight. It returns after the completed count reaches the total, including
+the final partial range. Each participant visits its assigned subtrees
 using the iterative algorithm from [update.md](update.md).
 
 Workers never touch nodes outside their assigned subtree. This is safe

@@ -757,6 +757,41 @@ TEST(parallel_update) {
   spatial_space_destroy(s);
 }
 
+TEST(single_worker_pool) {
+  spatial_pose_t   pose = SPATIAL_POSE_IDENTITY;
+  spatial_space_t *s;
+  spatial_node_t   root, branch, leaf, sibling, other;
+  uint32_t         i, version;
+
+  s = spatial_space_create(16u);
+  spatial_space_enable_parallel(s, 1u);
+  spatial_space_set_parallel_threshold(s, 2u);
+
+  /* the caller owns the only slot, including its deferred sibling. */
+  pose.position[1] = 1.0f;
+  root    = spatial_node_create(s, SPATIAL_NODE_NULL, &pose);
+  sibling = spatial_node_create(s, root, &pose);
+  branch  = spatial_node_create(s, root, &pose);
+  leaf    = spatial_node_create(s, branch, &pose);
+  other   = spatial_node_create(s, SPATIAL_NODE_NULL, &pose);
+  spatial_update(s);
+
+  version = spatial_node_get_version(s, other);
+  for (i = 0u; i < 32u; i++) {
+    pose.position[1] = (float)i;
+    spatial_node_set_local(s, root, &pose);
+    if (i & 1u)
+      spatial_node_set_local(s, other, &pose);
+
+    spatial_update(s);
+    CHECK_FLOAT((*spatial_node_world_position(s, leaf))[1], (float)i + 2.0f);
+    CHECK_FLOAT((*spatial_node_world_position(s, sibling))[1], (float)i + 1.0f);
+    CHECK(spatial_node_get_version(s, other) == version + (i + 1u) / 2u);
+  }
+
+  spatial_space_destroy(s);
+}
+
 TEST(authority_transfer) {
   spatial_space_t *s = spatial_space_create(8);
   spatial_pose_t   p = SPATIAL_POSE_IDENTITY;
@@ -963,6 +998,7 @@ int main(void) {
 #endif
   RUN(pending_children);
   RUN(parallel_update);
+  RUN(single_worker_pool);
   RUN(basic_hierarchy_2d);
   RUN(rotation_2d);
   RUN(rot2_mul_composition);

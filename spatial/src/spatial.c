@@ -1045,27 +1045,16 @@ typedef struct spatial__pool_t {
   spatial_space_t        *space;
 } spatial__pool_t;
 
+/* enter and return with the pool locked. the caller and background
+ * workers can finish a range and claim the next under one lock. */
 static
 void
-spatial__worker_main(void *arg) {
-  spatial__worker_t *w;
-  spatial__pool_t   *pool;
-  uint32_t           start, end, count;
+spatial__run_ranges(spatial__worker_t *w) {
+  spatial__pool_t *pool;
+  uint32_t         start, end, count;
 
-  w    = (spatial__worker_t *)arg;
   pool = w->pool;
-
-  /* report the last range and claim the next under the same lock. */
-  spatial_thread_mutex_lock(&pool->mutex);
-
-  for (;;) {
-    while (!pool->shutdown && pool->next_work >= pool->work_total) {
-      spatial_thread_cond_wait(&pool->work_cv, &pool->mutex);
-    }
-
-    if (pool->shutdown)
-      break;
-
+  while (pool->next_work < pool->work_total) {
     start = pool->next_work;
     count = pool->work_total - start;
 
@@ -1083,7 +1072,24 @@ spatial__worker_main(void *arg) {
     if (pool->completed == pool->work_total)
       spatial_thread_cond_signal(&pool->done_cv);
   }
+}
 
+static
+void
+spatial__worker_main(void *arg) {
+  spatial__worker_t *w;
+  spatial__pool_t   *pool;
+
+  w    = arg;
+  pool = w->pool;
+
+  spatial_thread_mutex_lock(&pool->mutex);
+  while (!pool->shutdown) {
+    if (pool->next_work < pool->work_total)
+      spatial__run_ranges(w);
+    else
+      spatial_thread_cond_wait(&pool->work_cv, &pool->mutex);
+  }
   spatial_thread_mutex_unlock(&pool->mutex);
 }
 
@@ -1104,7 +1110,9 @@ spatial__pool_create(spatial_space_t *space, uint32_t n) {
   spatial_thread_cond_init(&p->work_cv);
   spatial_thread_cond_init(&p->done_cv);
 
-  for (i = 0; i < n; i++) {
+  /* slot zero belongs to the updating thread and needs no thread handle. */
+  p->workers[0].pool = p;
+  for (i = 1; i < n; i++) {
     p->workers[i].pool   = p;
     p->workers[i].thread = spatial_thread_new(spatial__worker_main, &p->workers[i]);
     SPATIAL_OOM_CHECK(p->workers[i].thread);
@@ -1116,14 +1124,17 @@ static
 void
 spatial__pool_destroy(struct spatial__pool_t *p) {
   uint32_t i;
-  if (!p) return;
+
+  if (!p)
+    return;
 
   spatial_thread_mutex_lock(&p->mutex);
   p->shutdown = true;
   spatial_thread_cond_broadcast(&p->work_cv);
   spatial_thread_mutex_unlock(&p->mutex);
 
-  for (i = 0; i < p->worker_count; i++) {
+  free(p->workers[0].ctx.stack);
+  for (i = 1; i < p->worker_count; i++) {
     spatial_thread_join(p->workers[i].thread);
     spatial_thread_free(p->workers[i].thread);
     free(p->workers[i].ctx.stack);
@@ -1156,6 +1167,8 @@ spatial__pool_dispatch(spatial__pool_t *p, uint32_t total) {
   p->chunk      = chunk;
 
   spatial_thread_cond_broadcast(&p->work_cv);
+  spatial__run_ranges(&p->workers[0]);
+
   while (p->completed < total) {
     spatial_thread_cond_wait(&p->done_cv, &p->mutex);
   }
