@@ -276,6 +276,31 @@ fell from 219.38 to 79.71 µs. With 128 chains instead, scene p99 rose from
 218.46 to 250.58 µs and fell from 230.00 to 212.25 µs on repeat. Keep both
 clustered and independent roots in future worker comparisons.
 
+### Inherited translations and caller participation
+
+The 3D pool counts the calling thread as a worker. With four slots,
+three background threads wake while the caller takes ranges immediately.
+The caller uses its own traversal stack and waits for outstanding ranges
+before returning. With one slot the caller owns the entire dispatch.
+
+For pose children of a matrix ancestor, an exact identity quaternion and
+unit XYZ scale allow `glm_translate_make` to form the local matrix. Multiply
+by the full parent matrix to preserve shear and projective terms. Checking
+the resulting basis against the parent to share its decomposition added
+work on moving descendants with rotations. Keep the existing comparison
+against the child's previous world matrix for translation-only edits.
+
+On Apple M6, time 6,912 objects in 128 chains with four slots. Rotate and
+translate the 128 root matrices before timing `rend_scene_update`. Six
+alternating ABBA runs at default thread priority gave 1,770 samples per
+build after warmup. From `c847dd6` to `a90f7d0`, p50/p95/p99 fell from
+254.79/1,734.25/3,170.75 to 185.38/370.42/661.00 µs. Mean process CPU fell
+from 433.57 to 320.58 µs. The translation shortcut alone reduced mean
+process CPU time but left the worker handoff on the critical path. In the
+serial rotation-heavy chain control, checking for translation raised the
+median from 73.42 to 74.79 µs. Retain that workload and an identical-code
+control when changing matrix propagation.
+
 ## Dependencies
 
 - [cglm](https://github.com/recp/cglm)
