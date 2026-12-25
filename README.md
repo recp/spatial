@@ -255,8 +255,26 @@ updates per build. Against `da31d33`, wall p50/p95/p99 fell from
 55.08 to 46.42 µs. Including bounds in `rend_scene_update` gave
 60.92/63.17/88.04 → 53.29/54.92/78.21 µs. For 6,912 independent matrix
 roots with four pool workers, median update time rose 287.58 → 296.63 µs.
-Process CPU p99 rose from 306 to 311 µs with matching clocks. Measure flat
-roots alongside chains before specializing the root loop.
+Process CPU p99 rose from 306 to 311 µs with matching clocks.
+
+### Parallel root ranges
+
+At `6ac1469`, four workers needed 864 claims for 6,912 roots. Reporting a
+finished range and taking the next under one lock helped on its own. A fixed
+128-root range let one worker take all 128 trees. Target eight ranges per
+worker with a minimum of eight roots. This gives 32 claims for 6,912 roots
+and keeps 16 for 128 roots. A trial with four ranges per worker put the first
+16 heavy trees in one range and raised median time from 47.75 to 87.33 µs.
+Shrinking ranges as work drained cost more locks on flat scenes.
+
+On Apple M6, alternate old and new updates in ABBA order after 80 warmups,
+reversing the order on alternate runs. Six runs of 6,912 translated matrix
+roots on four workers gave 3,234 samples per build. Wall p50/p95/p99 fell
+from 185.29/233.00/263.71 to 46.79/78.38/130.54 µs. Mean process CPU fell
+from 484.6 to 106.7 µs. Including bounds in `rend_scene_update`, the median
+fell from 219.38 to 79.71 µs. With 128 chains instead, scene p99 rose from
+218.46 to 250.58 µs and fell from 230.00 to 212.25 µs on repeat. Keep both
+clustered and independent roots in future worker comparisons.
 
 ## Dependencies
 

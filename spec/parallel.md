@@ -78,10 +78,16 @@ same subtree twice. It runs **before** dispatch.
 
 ## Parallel worker contract
 
-Each worker owns a private traversal stack. Workers pull a **chunk** of
-dirty-root indices per mutex lock to amortize contention. Within a
-chunk, workers traverse each subtree single-threadedly using the
-iterative algorithm from [update.md](update.md).
+Each worker owns a private traversal stack. The 3D implementation sets
+the chunk size once per dispatch after compaction. It divides the root
+count by the worker count and then by eight, rounding down at each step,
+with a minimum of eight roots. The last range may be shorter.
+
+A worker reports its completed root count and claims its next range
+under the same mutex. It releases the mutex before traversal. The caller
+waits for the completed count to reach the total, including the final
+partial range. Each worker traverses the subtrees in its assigned range
+using the iterative algorithm from [update.md](update.md).
 
 Workers never touch nodes outside their assigned subtree. This is safe
 because `compact_dirty` guarantees dirty roots are disjoint.
