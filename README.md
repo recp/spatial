@@ -219,10 +219,11 @@ or introducing separate translation storage.
 ### Dirty root traversal
 
 After compaction, the 3D update walks a range of valid roots per dispatch.
-Only child lists need scratch. Each stack entry carries the next sibling and
-the parent's change bit. Roots never follow their own sibling links across
-worker ranges. Children run in list order, with parents visited first.
-Storage grows with pending branches and stays with the worker or space.
+Descend directly to the first child and keep the current parent for its
+siblings. Only a descent with a pending sibling needs a stack entry. Save
+that sibling with the parent's change bit. A dirty root never follows its own
+sibling link across worker ranges. Children run in list order, parents first.
+Scratch grows with pending branches and stays with the worker or space.
 
 Skipping the root push alone helped flat scenes. Avoiding stores during
 compaction added little in combination. Pushing all children at once took
@@ -230,13 +231,32 @@ eight allocations for 6,912 siblings. A single cursor took one (768 bytes).
 For 65,536 independent roots, four workers retained 0 instead of 6 MiB of
 traversal scratch.
 
-On Apple M6, synchronize four independent scenes after translating 1,728
+At `da31d33` on Apple M6, synchronize four scenes after translating 1,728
 objects each. Across 11,264 steps per version the slowest scene update took
 39.83/59.75/80.75 → 32.13/46.29/62.58 µs at p50/p95/p99. The same worker's
 thread CPU p99 fell from 60.04 to 46.08 µs. Two labels for the baseline gave
 66.13 and 69.42 µs wall p99 in separate control runs. A serial 1,728-node
-chain with a local pose edit regressed at p99 (31.63 → 37.08 µs). Check
-chain CPU tails alongside wide trees before changing child dispatch again.
+chain with a local pose edit regressed at p99 (31.63 → 37.08 µs). Even a
+single child needed a stack entry.
+
+### Deferred siblings
+
+Keeping the child in the loop removed the allocation for chains. Deferring
+each sibling immediately still wrote the stack for wide leaf lists. Combine
+direct descent with direct sibling advances at leaves. Both a 1,728-node
+chain and a 1,728-node star now need zero traversal scratch. Four workers
+on 65,536 nodes with 256 roots and four children per parent still retained
+3 KiB total.
+
+On the same machine, alternate the two builds after 80 warmups per process.
+Eight runs of a single root pose edit in a 1,728-node chain gave 14,240
+updates per build. Against `da31d33`, wall p50/p95/p99 fell from
+47.25/50.67/93.21 to 39.75/42.17/83.29 µs and thread CPU p99 fell from
+55.08 to 46.42 µs. Including bounds in `rend_scene_update` gave
+60.92/63.17/88.04 → 53.29/54.92/78.21 µs. For 6,912 independent matrix
+roots with four pool workers, median update time rose 287.58 → 296.63 µs.
+Process CPU p99 rose from 306 to 311 µs with matching clocks. Measure flat
+roots alongside chains before specializing the root loop.
 
 ## Dependencies
 
