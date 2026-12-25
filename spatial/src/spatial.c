@@ -306,12 +306,13 @@ spatial__alloc_slot(spatial_space_t * __restrict space) {
   return slot;
 }
 
-/* a matrix write already populated the local pose slots. a later local
- * edit, including a direct SoA write, makes them independent again. */
+/* matrix writes populate the pose slots. a local edit can detach them
+ * from the override, even after its dirty bits have been consumed. */
 enum {
-  spatial_matrix_dirty = 1u << 9,
-  spatial_dirty_mask   = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD
-                         | spatial_matrix_dirty
+  spatial_matrix_dirty  = 1u << 9,
+  spatial_pose_detached = 1u << 10,
+  spatial_dirty_mask    = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD
+                          | spatial_matrix_dirty
 };
 
 /* Dirty push with dedupe. Sets the requested dirty flag and:
@@ -726,9 +727,9 @@ spatial_node_get_flags(const spatial_space_t *space, spatial_node_t handle) {
 
   flags = space->flags[handle.index];
   if (flags & spatial_matrix_dirty)
-    flags = (flags & ~spatial_matrix_dirty) | SPATIAL_NODE_DIRTY_LOCAL;
+    flags |= SPATIAL_NODE_DIRTY_LOCAL;
 
-  return flags;
+  return flags & ~(spatial_matrix_dirty | spatial_pose_detached);
 }
 
 SPATIAL_EXPORT
@@ -764,23 +765,41 @@ void
 spatial_node_set_matrix(spatial_space_t * __restrict space,
                         spatial_node_t                handle,
                         const mat4                    local) {
-  spatial_pose_t pose;
-  if (!spatial_node_valid(space, handle)) return;
+  spatial_pose_t             pose;
+  spatial_matrix_override_t *matrix;
+  uint32_t                   idx, flags;
 
-  if (!space->matrix_overrides[handle.index]) {
-    space->matrix_overrides[handle.index] = calloc(1, sizeof(spatial_matrix_override_t));
+  if (!spatial_node_valid(space, handle))
+    return;
+
+  idx    = handle.index;
+  flags  = space->flags[idx];
+  matrix = space->matrix_overrides[idx];
+
+  /* the fourth column is independent of rotation and scale. compare the
+   * first column separately so a rotation can reject reuse early. */
+  if (matrix && !(flags & (SPATIAL_NODE_DIRTY_LOCAL | spatial_pose_detached))
+      && !memcmp(local[0], matrix->local[0], sizeof(vec4))
+      && !memcmp(local + 1, matrix->local + 1, 2u * sizeof(vec4))) {
+    glm_vec4_copy((float *)local[3], matrix->local[3]);
+  } else {
+    if (!matrix) {
+      matrix = calloc(1, sizeof(*matrix));
+      SPATIAL_OOM_CHECK(matrix);
+      space->matrix_overrides[idx] = matrix;
+    }
+
+    glm_mat4_copy((vec4 *)local, matrix->local);
+    spatial_mat4_to_pose(local, &pose);
+    glm_quat_copy(pose.rotation, space->local_rotations[idx]);
+    glm_vec3_copy(pose.scale, space->local_scales[idx]);
+    space->local_scales[idx][3] = 0.0f;
   }
-  glm_mat4_copy((vec4 *)local, space->matrix_overrides[handle.index]->local);
 
-  /* best-effort pose decomposition for readers that ignore matrix path */
-  spatial_mat4_to_pose(local, &pose);
-  glm_vec3_copy(pose.position, space->local_positions[handle.index]);
-  space->local_positions[handle.index][3] = 0.0f;
-  glm_quat_copy(pose.rotation, space->local_rotations[handle.index]);
-  glm_vec3_copy(pose.scale,    space->local_scales[handle.index]);
-  space->local_scales[handle.index][3]    = 0.0f;
+  glm_vec3_copy((float *)local[3], space->local_positions[idx]);
+  space->local_positions[idx][3] = 0.0f;
 
-  space->flags[handle.index] |= SPATIAL_NODE_HAS_MATRIX;
+  space->flags[idx] = (flags & ~spatial_pose_detached) | SPATIAL_NODE_HAS_MATRIX;
   spatial__push_dirty(space, handle, spatial_matrix_dirty);
 }
 
@@ -808,7 +827,7 @@ spatial_node_clear_matrix(spatial_space_t *space, spatial_node_t handle) {
     free(space->matrix_overrides[handle.index]);
     space->matrix_overrides[handle.index] = NULL;
   }
-  space->flags[handle.index] &= ~SPATIAL_NODE_HAS_MATRIX;
+  space->flags[handle.index] &= ~(SPATIAL_NODE_HAS_MATRIX | spatial_pose_detached);
   spatial__push_dirty(space, handle, SPATIAL_NODE_DIRTY_LOCAL);
 }
 
@@ -940,6 +959,10 @@ spatial__traverse_iter(spatial_space_t      *space,
         space->versions[idx]++;
       }
     }
+
+    /* keep local edits visible across updates while the override is active. */
+    if ((flags & SPATIAL_NODE_DIRTY_LOCAL) && (flags & SPATIAL_NODE_HAS_MATRIX))
+      flags |= spatial_pose_detached;
 
     space->flags[idx] = flags & ~spatial_dirty_mask;
 

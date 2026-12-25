@@ -381,6 +381,58 @@ TEST(matrix_pose_writes) {
   spatial_space_destroy(s);
 }
 
+TEST(matrix_translation_writes) {
+  spatial_pose_t   local, fallback = SPATIAL_POSE_IDENTITY;
+  mat4             m = GLM_MAT4_IDENTITY_INIT;
+  spatial_space_t *s;
+  spatial_node_t   node;
+
+  CHECK((s = spatial_space_create(8u)));
+
+  node = spatial_node_create(s, SPATIAL_NODE_NULL, NULL);
+  m[1][0] = 0.75f;
+  m[2][2] = -2.0f;
+  spatial_node_set_matrix(s, node, m);
+  spatial_update(s);
+
+  m[3][0] = 7.0f;
+  m[3][3] = 2.0f;
+  spatial_node_set_matrix(s, node, m);
+  CHECK(spatial_node_get_local(s, node, &local));
+  CHECK_FLOAT(local.position[0], 7.0f);
+  CHECK_FLOAT(local.scale[1], 1.25f);
+  spatial_update(s);
+  CHECK(!memcmp(*spatial_node_world_matrix(s, node), m, sizeof(mat4)));
+
+  /* a local edit can outlive its dirty bit under an active override. */
+  fallback.scale[2] = 9.0f;
+  spatial_node_set_local(s, node, &fallback);
+  spatial_update(s);
+  m[3][0] = -3.0f;
+  spatial_node_set_matrix(s, node, m);
+  CHECK(spatial_node_get_local(s, node, &local));
+  CHECK_FLOAT(local.scale[2], 2.0f);
+  spatial_update(s);
+  CHECK_FLOAT((*spatial_node_world_scale(s, node))[2], 2.0f);
+
+  /* a pending SoA edit also invalidates the basis before traversal. */
+  s->local_scales[node.index][1] = 5.0f;
+  spatial_node_mark_dirty_mt(s, node, SPATIAL_NODE_DIRTY_LOCAL);
+  spatial_node_set_matrix(s, node, m);
+  CHECK(spatial_node_get_local(s, node, &local));
+  CHECK_FLOAT(local.scale[1], 1.25f);
+  spatial_update(s);
+
+  m[2][2] = -4.0f;
+  spatial_node_set_matrix(s, node, m);
+  CHECK(spatial_node_get_local(s, node, &local));
+  CHECK_FLOAT(local.scale[2], 4.0f);
+  spatial_node_clear_matrix(s, node);
+  spatial_update(s);
+  CHECK_FLOAT((*spatial_node_world_scale(s, node))[2], 4.0f);
+  spatial_space_destroy(s);
+}
+
 TEST(update_version_bumps) {
   spatial_space_t *s  = spatial_space_create(8);
   uint64_t         v0 = s->update_version;
@@ -763,6 +815,7 @@ int main(void) {
   RUN(invalid_handle_safe);
   RUN(matrix_override);
   RUN(matrix_pose_writes);
+  RUN(matrix_translation_writes);
   RUN(inherited_matrix);
   RUN(matrix_and_physics);
   RUN(update_version_bumps);
