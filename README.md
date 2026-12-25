@@ -301,6 +301,32 @@ serial rotation-heavy chain control, checking for translation raised the
 median from 73.42 to 74.79 µs. Retain that workload and an identical-code
 control when changing matrix propagation.
 
+### Rotating descendants
+
+At `ed50f7f`, the 3D traversal selected an override or a temporary local
+matrix before a shared multiply. Keep the two inputs separate through
+composition so the compiler sees the temporary at the call site. Rejoining
+them before the multiply lost the gain. The helper returns its input for
+roots and exact identity parents. This also tells the caller whether it can
+reuse the decomposition from the override setter.
+
+Skipping the identity-parent check or using an affine multiply for pose
+children changed signed zeros in differential tests. Dropping the local
+translation check helped little on rotating children and slowed pure
+translations. Inlining decomposition helped when the basis changed but
+raised the median by 14% in a stable-basis translation trial.
+
+On Apple M6 with local cglm headers and Clang -O3, alternate both versions
+in ABBA order after 80 warmups and reverse the assignment on alternate runs.
+A serial chain of 1,728 nodes with rotating children and a changing matrix
+root gave 3,204 samples per build over six runs. Including scene bounds in
+`rend_scene_update`, p50/p95/p99 went from 50.88/66.25/95.04 to
+45.33/59.46/92.92 µs. On four workers and 128 chains of 54 nodes with
+rotated and scaled children, median scene time fell 106.50 → 98.42 µs.
+With translation-only children, p99 rose 125.21 → 131.79 µs in this run
+and fell slightly on repeat. Include both distributions when changing
+the matrix path.
+
 ## Dependencies
 
 - [cglm](https://github.com/recp/cglm)

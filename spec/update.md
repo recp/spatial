@@ -20,11 +20,15 @@ void spatial_update(spatial_space_t *space);
 ## Postconditions
 
 - For every node `n` with `SPATIAL_NODE_ALIVE`:
-  - `n.world` equals `parent.world ∘ n.local` (or equals the
-    externally written `world` if `PHYSICS_OWNS`).
-  - `n.world_matrix` equals `spatial_pose_to_mat4(n.world)`.
+  - A physics-owned node uses the externally supplied world pose.
+  - On a 3D matrix path, `n.world_matrix` preserves the full product of
+    the parent matrix and the local matrix. The world pose is its
+    decomposition and may lose shear or projective terms.
+  - For ordinary pose composition, `n.world` equals `parent.world ∘ n.local`
+    and `n.world_matrix` equals `spatial_pose_to_mat4(n.world)`.
   - `SPATIAL_NODE_DIRTY_LOCAL` and `SPATIAL_NODE_DIRTY_WORLD` are clear.
-  - `n.version` has incremented iff `n.world` changed this call.
+  - `n.version` advances on a world change. Refreshing a matrix or physics
+    node also advances its version even if its pose compares equal.
 - `space->update_version` has incremented by 1.
 - `space->dirty_roots` is empty and `dirty_count == 0`.
 
@@ -52,42 +56,46 @@ subtree).
      for i in dirty_roots:
        if any ancestor of i has DIRTY_LOCAL or DIRTY_WORLD: drop i
 2. for each root in space->dirty_roots:
-     traverse(root)
+     traverse(root, false)
 
 3. clear space->dirty_roots
 4. space->update_version += 1
 
-traverse(node):
+traverse(node, parent_changed):
   data = space->nodes[node.index]
+  parent = NULL if data.parent == NULL else space->nodes[data.parent.index]
 
   /* HAS_EXPR (optional expression-chain evaluation) is reserved for a
      future spatial-expr upper layer; the reference implementation does
      not evaluate expressions during update. */
-  if data.flags & HAS_MATRIX:
-    data.world_matrix = parent.world_matrix * matrix_override  (or override itself at root)
-    /* Matrix override is applied on this node only; descendants compose
-       from the decomposed pose. Treat as leaf-or-near-leaf. */
-    goto children
-
+  from_matrix = false
+  changed = true
   if data.flags & PHYSICS_OWNS:
-    # world was written externally; do not recompute from local
-    pose = data.world
-  else if data.parent == NULL:
-    pose = data.local
-  else:
-    parent_data = space->nodes[data.parent.index]
-    pose = compose(parent_data.world, data.local)
-
-  if pose != data.world:
-    data.world = pose
+    pose_to_mat4(data.world, data.world_matrix)
     data.version += 1
+  else if data.flags & HAS_MATRIX or (parent != NULL and parent.flags & WORLD_FROM_MATRIX):
+    local = matrix_override if data.flags & HAS_MATRIX else pose_to_mat4(data.local)
+    if parent == NULL or bitwise_identity(parent.world_matrix):
+      data.world_matrix = local
+    else:
+      data.world_matrix = parent.world_matrix * local
+    data.world = mat4_to_pose(data.world_matrix)
+    from_matrix = true
+    data.version += 1
+  else:
+    pose = data.local if parent == NULL else compose(parent.world, data.local)
+    changed = parent_changed or data.flags & (DIRTY_LOCAL | DIRTY_WORLD) or pose != data.world
+    if changed:
+      data.world = pose
+      pose_to_mat4(data.world, data.world_matrix)
+      data.version += 1
 
-  pose_to_mat4(data.world, data.world_matrix)
+  set WORLD_FROM_MATRIX to from_matrix
 
   clear DIRTY_LOCAL, DIRTY_WORLD
 
   for child in children(node):
-    traverse(child)
+    traverse(child, changed)
 ```
 
 ## Dirty propagation
@@ -105,6 +113,19 @@ When physics writes `world` on node `n` (with `PHYSICS_OWNS`):
 
 Implementations **SHOULD** dedupe `dirty_roots` to avoid traversing
 the same subtree twice.
+
+## Inherited matrices
+
+A matrix override starts a full-matrix path. Its pose children build their
+local matrix from translation, rotation and scale. A child with its own
+override uses that matrix directly. Both compose with the complete parent
+matrix. The resulting pose is for consumers that need components. Using it
+to reconstruct the parent would lose shear. Physics authority starts a new
+pose path while the override stays available for handoff.
+
+For roots and bitwise identity parents, use the local matrix unchanged.
+Multiplying by identity can change signed zeros. An override whose original
+decomposition is still current can reuse it in this case.
 
 ## Cached matrix
 
