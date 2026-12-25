@@ -195,6 +195,27 @@ translation trial raised the four-worker p99 from 103.50 to 115.71 µs.
 Keep the pose check first. Include rotating ancestors, shear and CPU
 scheduling gaps in the next translation trial.
 
+### Translation in matrix batches
+
+At `d974813` the matrix setter still decomposed every override. At `a38d6b5`
+it compares the three basis columns bitwise before reusing local scale and
+rotation. The entire last column is copied, including its fourth component.
+Local or direct SoA edits can change the fallback pose under a live override.
+The traversal remembers this in the existing flags word after clearing dirty
+bits. Comparing the override alone failed a differential test in frame one.
+Using the world pose as the source lost most of the gain with a transformed
+parent. Rechecking the basis in traversal alone left the setter cost intact.
+
+Apple M6, release C build, four independent scenes, 1,728 objects each.
+Six alternating ABBA runs measured 7,272 steps per version after warmup.
+For translation, the slowest worker's matrix writes plus scene update fell
+from 86.25/128.46/196.13 to 71.83/105.25/170.33 µs at p50/p95/p99.
+The update alone had the same 50.17 µs median. In a separate identical-code
+control its p99 ranged from 127.54 to 131.08 µs. Keep thread CPU times beside
+wall time. The rotating workload paid for the extra comparison (91.83 →
+93.38 µs combined median). Compare a mixed trace before changing the cutoff
+or introducing separate translation storage.
+
 ## Dependencies
 
 - [cglm](https://github.com/recp/cglm)
