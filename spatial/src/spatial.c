@@ -822,9 +822,12 @@ spatial__traverse_iter(spatial_space_t      *space,
     uint32_t        idx   = e.node.index;
     uint32_t        flags = space->flags[idx];
     bool            changed;
-    spatial_node_t  child;
+    spatial_node_t  child, parent;
 
     if (SPATIAL_UNLIKELY(!(flags & SPATIAL_NODE_ALIVE))) continue;
+
+    parent = space->parents[idx];
+    flags &= ~SPATIAL_NODE_WORLD_FROM_MATRIX;
 
     /* physics owns the world pose even when the local transform is a matrix.
        keep the override for the handoff back to the scene. */
@@ -836,15 +839,30 @@ spatial__traverse_iter(spatial_space_t      *space,
                                   space->world_matrices[idx]);
       space->versions[idx]++;
       changed = true;
-    } else if (SPATIAL_UNLIKELY(flags & SPATIAL_NODE_HAS_MATRIX)) {
-      mat4 *local_m = &space->matrix_overrides[idx]->local;
-      spatial_node_t parent = space->parents[idx];
-      if (spatial_node_is_null(parent)) {
-        glm_mat4_copy(*local_m, space->world_matrices[idx]);
+    } else if (SPATIAL_UNLIKELY((flags & SPATIAL_NODE_HAS_MATRIX)
+                                || (!spatial_node_is_null(parent)
+                                    && (space->flags[parent.index] & SPATIAL_NODE_WORLD_FROM_MATRIX)))) {
+      mat4  local;
+      mat4 *matrix;
+
+      /* composing from a decomposed parent pose would lose shear. */
+      if (flags & SPATIAL_NODE_HAS_MATRIX) {
+        matrix = &space->matrix_overrides[idx]->local;
       } else {
-        glm_mat4_mul(space->world_matrices[parent.index], *local_m,
-                     space->world_matrices[idx]);
+        spatial__pose_slots_to_mat4(space->local_positions[idx],
+                                    space->local_rotations[idx],
+                                    space->local_scales[idx],
+                                    local);
+        matrix = &local;
       }
+
+      if (spatial_node_is_null(parent))
+        glm_mat4_copy(*matrix, space->world_matrices[idx]);
+      else
+        glm_mat4_mul(space->world_matrices[parent.index], *matrix, space->world_matrices[idx]);
+
+      flags |= SPATIAL_NODE_WORLD_FROM_MATRIX;
+
       /* best-effort decompose world mat into world pose */
       {
         spatial_pose_t wp;
@@ -860,7 +878,6 @@ spatial__traverse_iter(spatial_space_t      *space,
     } else {
       vec4   new_p, new_s;
       versor new_q;
-      spatial_node_t parent = space->parents[idx];
 
       if (spatial_node_is_null(parent)) {
         glm_vec4_copy(space->local_positions[idx], new_p);

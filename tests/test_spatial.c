@@ -190,6 +190,46 @@ TEST(matrix_and_physics) {
   spatial_space_destroy(space);
 }
 
+TEST(inherited_matrix) {
+  mat4             matrix = GLM_MAT4_IDENTITY_INIT;
+  spatial_pose_t   pose   = SPATIAL_POSE_IDENTITY;
+  spatial_space_t *space;
+  spatial_node_t   parent, child, leaf;
+
+  space = spatial_space_create(8u);
+  parent = spatial_node_create(space, SPATIAL_NODE_NULL, NULL);
+  pose.position[1] = 2.0f;
+  child = spatial_node_create(space, parent, &pose);
+  leaf  = spatial_node_create(space, child, &pose);
+
+  matrix[1][0] = 0.5f;
+  spatial_node_set_matrix(space, parent, matrix);
+  spatial_update(space);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, leaf))[1][0], 0.5f);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, leaf))[3][0], 2.0f);
+
+  /* updating a descendant alone must still inherit the parent's shear */
+  pose.position[1] = 4.0f;
+  spatial_node_set_local(space, leaf, &pose);
+  spatial_update(space);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, leaf))[3][0], 3.0f);
+
+  spatial_node_set_world_physics(space, child, &pose);
+  spatial_update(space);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, leaf))[3][0], 0.0f);
+
+  spatial_node_set_physics_authority(space, child, false);
+  spatial_update(space);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, leaf))[3][0], 3.0f);
+
+  spatial_node_clear_matrix(space, parent);
+  spatial_update(space);
+  CHECK(!(spatial_node_get_flags(space, leaf) & SPATIAL_NODE_WORLD_FROM_MATRIX));
+  CHECK_FLOAT((*spatial_node_world_matrix(space, leaf))[1][0],
+              (*spatial_node_world_matrix(space, parent))[1][0]);
+  spatial_space_destroy(space);
+}
+
 TEST(matrix_override) {
   spatial_space_t *s      = spatial_space_create(8);
   spatial_pose_t   base   = SPATIAL_POSE_IDENTITY;
@@ -608,6 +648,7 @@ int main(void) {
   RUN(deep_hierarchy);
   RUN(invalid_handle_safe);
   RUN(matrix_override);
+  RUN(inherited_matrix);
   RUN(matrix_and_physics);
   RUN(update_version_bumps);
   RUN(node_version_bumps_on_change);

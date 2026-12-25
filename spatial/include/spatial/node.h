@@ -50,7 +50,10 @@ enum {
   SPATIAL_NODE_HAS_MATRIX   = 1u << 4,
   SPATIAL_NODE_PHYSICS_OWNS = 1u << 5,
   SPATIAL_NODE_KINEMATIC    = 1u << 6,
-  SPATIAL_NODE_STATIC       = 1u << 7
+  SPATIAL_NODE_STATIC       = 1u << 7,
+
+  /* derived at update, including descendants of a matrix override */
+  SPATIAL_NODE_WORLD_FROM_MATRIX = 1u << 8
 };
 
 /*
