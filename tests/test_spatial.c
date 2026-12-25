@@ -11,12 +11,16 @@
 
 static int g_tests  = 0;
 static int g_passed = 0;
+static int g_failed = 0;
 
 #define TEST(name) static void test_##name(void)
 #define RUN(name)  do {                    \
+    g_failed = 0;                          \
     g_tests++;                             \
     printf("[  RUN ] %s\n", #name);        \
     test_##name();                         \
+    if (g_failed)                          \
+      break;                               \
     g_passed++;                            \
     printf("[  OK  ] %s\n", #name);        \
   } while (0)
@@ -24,6 +28,7 @@ static int g_passed = 0;
 #define CHECK(cond) do {                                              \
     if (!(cond)) {                                                    \
       fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      g_failed = 1;                                                   \
       return;                                                         \
     }                                                                 \
   } while (0)
@@ -150,6 +155,39 @@ TEST(invalid_handle_safe) {
   CHECK(spatial_node_is_null(spatial_node_get_parent(s, bogus)));
 
   spatial_space_destroy(s);
+}
+
+TEST(matrix_and_physics) {
+  mat4             local = GLM_MAT4_IDENTITY_INIT;
+  spatial_pose_t   pose  = SPATIAL_POSE_IDENTITY;
+  spatial_space_t *space;
+  spatial_node_t   body, child;
+  uint32_t         version;
+
+  space = spatial_space_create(8u);
+  body  = spatial_node_create(space, SPATIAL_NODE_NULL, NULL);
+  pose.position[0] = 1.0f;
+  child = spatial_node_create(space, body, &pose);
+
+  local[3][0] = 3.0f;
+  spatial_node_set_matrix(space, body, local);
+  spatial_update(space);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, child))[3][0], 4.0f);
+
+  version = spatial_node_get_version(space, body);
+  pose.position[0] = 11.0f;
+  spatial_node_set_world_physics(space, body, &pose);
+  spatial_update(space);
+  CHECK(spatial_node_get_version(space, body) != version);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, body))[3][0], 11.0f);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, child))[3][0], 12.0f);
+
+  spatial_node_set_physics_authority(space, body, false);
+  spatial_update(space);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, body))[3][0], 3.0f);
+  CHECK_FLOAT((*spatial_node_world_matrix(space, child))[3][0], 4.0f);
+
+  spatial_space_destroy(space);
 }
 
 TEST(matrix_override) {
@@ -570,6 +608,7 @@ int main(void) {
   RUN(deep_hierarchy);
   RUN(invalid_handle_safe);
   RUN(matrix_override);
+  RUN(matrix_and_physics);
   RUN(update_version_bumps);
   RUN(node_version_bumps_on_change);
   RUN(dirty_dedupe);

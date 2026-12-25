@@ -826,7 +826,17 @@ spatial__traverse_iter(spatial_space_t      *space,
 
     if (SPATIAL_UNLIKELY(!(flags & SPATIAL_NODE_ALIVE))) continue;
 
-    if (SPATIAL_UNLIKELY(flags & SPATIAL_NODE_HAS_MATRIX)) {
+    /* physics owns the world pose even when the local transform is a matrix.
+       keep the override for the handoff back to the scene. */
+    if (flags & SPATIAL_NODE_PHYSICS_OWNS) {
+      /* world written externally. Refresh matrix from world pose. */
+      spatial__pose_slots_to_mat4(space->world_positions[idx],
+                                  space->world_rotations[idx],
+                                  space->world_scales[idx],
+                                  space->world_matrices[idx]);
+      space->versions[idx]++;
+      changed = true;
+    } else if (SPATIAL_UNLIKELY(flags & SPATIAL_NODE_HAS_MATRIX)) {
       mat4 *local_m = &space->matrix_overrides[idx]->local;
       spatial_node_t parent = space->parents[idx];
       if (spatial_node_is_null(parent)) {
@@ -845,14 +855,6 @@ spatial__traverse_iter(spatial_space_t      *space,
         glm_vec3_copy(wp.scale,    space->world_scales[idx]);
         space->world_scales[idx][3]    = 0.0f;
       }
-      space->versions[idx]++;
-      changed = true;
-    } else if (flags & SPATIAL_NODE_PHYSICS_OWNS) {
-      /* world written externally. Refresh matrix from world pose. */
-      spatial__pose_slots_to_mat4(space->world_positions[idx],
-                                  space->world_rotations[idx],
-                                  space->world_scales[idx],
-                                  space->world_matrices[idx]);
       space->versions[idx]++;
       changed = true;
     } else {
