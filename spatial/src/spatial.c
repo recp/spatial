@@ -366,13 +366,13 @@ typedef struct spatial__trav_ctx_t {
 
 static
 void
-spatial__ctx_grow(spatial__trav_ctx_t *ctx, uint32_t want) {
-  if (ctx->capacity < want) {
-    uint32_t nc = ctx->capacity ? ctx->capacity : SPATIAL_INITIAL_TRAV_CAPACITY;
-    while (nc < want) nc *= 2;
-    ctx->stack    = realloc(ctx->stack, sizeof(spatial__trav_t) * nc);
-    ctx->capacity = nc;
-  }
+spatial__ctx_grow(spatial__trav_ctx_t *ctx) {
+  uint32_t n;
+
+  n = ctx->capacity ? ctx->capacity * 2u : SPATIAL_INITIAL_TRAV_CAPACITY;
+  ctx->stack = realloc(ctx->stack, sizeof(*ctx->stack) * n);
+  SPATIAL_OOM_CHECK(ctx->stack);
+  ctx->capacity = n;
 }
 
 /* Forward decls for thread pool (defined below spatial_update). */
@@ -837,29 +837,38 @@ spatial_node_clear_matrix(spatial_space_t *space, spatial_node_t handle) {
 
 static
 void
-spatial__traverse_iter(spatial_space_t      *space,
-                       spatial_node_t        start,
-                       spatial__trav_ctx_t  *ctx) {
+spatial__traverse_roots(spatial_space_t     *space,
+                        uint32_t             first,
+                        uint32_t             end,
+                        spatial__trav_ctx_t *ctx) {
   static const mat4 identity = GLM_MAT4_IDENTITY_INIT;
 
-  spatial__trav_t *stack;
+  spatial__trav_t *stack = ctx->stack;
   uint32_t         sp = 0;
 
-  if (!spatial_node_valid(space, start)) return;
-
-  /* initial stack size: depth bounded by node count */
-  spatial__ctx_grow(ctx, space->capacity);
-  stack = ctx->stack;
-  stack[sp++] = (spatial__trav_t){ start, 0u };
-
-  while (sp > 0) {
-    spatial__trav_t e     = stack[--sp];
-    uint32_t        idx   = e.node.index;
-    uint32_t        flags = space->flags[idx];
+  /* compaction has validated the roots. a root never follows its own
+   * sibling link, which may lead outside this worker's range. */
+  while (sp || first < end) {
+    spatial__trav_t e;
+    spatial_node_t  child, parent, sibling;
+    uint32_t        idx, flags;
     bool            changed;
-    spatial_node_t  child, parent;
 
-    if (SPATIAL_UNLIKELY(!(flags & SPATIAL_NODE_ALIVE))) continue;
+    if (sp) {
+      e       = stack[sp - 1u];
+      sibling = space->next_siblings[e.node.index];
+      if (spatial_node_is_null(sibling))
+        sp--;
+      else
+        stack[sp - 1u].node = sibling;
+    } else {
+      e = (spatial__trav_t){ space->dirty_roots[first++], 0u };
+    }
+
+    idx   = e.node.index;
+    flags = space->flags[idx];
+    if (SPATIAL_UNLIKELY(!(flags & SPATIAL_NODE_ALIVE)))
+      continue;
 
     parent = space->parents[idx];
     flags &= ~SPATIAL_NODE_WORLD_FROM_MATRIX;
@@ -966,15 +975,14 @@ spatial__traverse_iter(spatial_space_t      *space,
 
     space->flags[idx] = flags & ~spatial_dirty_mask;
 
-    /* push children */
+    /* one cursor per sibling list, regardless of its width. */
     child = space->first_children[idx];
-    while (!spatial_node_is_null(child)) {
+    if (!spatial_node_is_null(child)) {
       if (SPATIAL_UNLIKELY(sp >= ctx->capacity)) {
-        spatial__ctx_grow(ctx, ctx->capacity * 2);
+        spatial__ctx_grow(ctx);
         stack = ctx->stack;
       }
       stack[sp++] = (spatial__trav_t){ child, changed ? 1u : 0u };
-      child = space->next_siblings[child.index];
     }
   }
 }
@@ -1021,7 +1029,7 @@ spatial__worker_main(void *arg) {
   spatial__pool_t   *pool = w->pool;
 
   for (;;) {
-    uint32_t start, end, i;
+    uint32_t start, end;
 
     /* Grab a chunk of roots per lock to amortize mutex overhead. */
     spatial_thread_mutex_lock(&pool->mutex);
@@ -1038,9 +1046,7 @@ spatial__worker_main(void *arg) {
     pool->next_work = end;
     spatial_thread_mutex_unlock(&pool->mutex);
 
-    for (i = start; i < end; i++) {
-      spatial__traverse_iter(pool->space, pool->space->dirty_roots[i], &w->ctx);
-    }
+    spatial__traverse_roots(pool->space, start, end, &w->ctx);
 
     spatial_thread_mutex_lock(&pool->mutex);
     pool->workers_done += (end - start);
@@ -1167,7 +1173,6 @@ SPATIAL_EXPORT
 void
 spatial_update(spatial_space_t * __restrict space) {
   spatial__trav_ctx_t main_ctx;
-  uint32_t            i;
 
   if (!space) return;
 
@@ -1195,9 +1200,7 @@ spatial_update(spatial_space_t * __restrict space) {
   main_ctx.stack    = (spatial__trav_t *)space->trav_stack;
   main_ctx.capacity = space->trav_capacity;
 
-  for (i = 0; i < space->dirty_count; i++) {
-    spatial__traverse_iter(space, space->dirty_roots[i], &main_ctx);
-  }
+  spatial__traverse_roots(space, 0u, space->dirty_count, &main_ctx);
 
   /* reclaim possibly-grown storage into space */
   space->trav_stack    = main_ctx.stack;

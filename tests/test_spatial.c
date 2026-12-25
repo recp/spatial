@@ -580,6 +580,69 @@ TEST(mt_writer_disjoint) {
 }
 #endif /* SPATIAL_TEST_HAS_PTHREAD */
 
+TEST(pending_children) {
+  spatial_pose_t   pose = SPATIAL_POSE_IDENTITY;
+  spatial_space_t *s;
+  spatial_node_t   roots[32], children[256], parent, removed;
+  uint32_t         i, capacity, version;
+
+  s = spatial_space_create(4096u);
+  CHECK(s);
+
+  pose.position[0] = 1.0f;
+  for (i = 0u; i < 32u; i++) {
+    roots[i] = spatial_node_create(s, SPATIAL_NODE_NULL, &pose);
+  }
+
+  removed = spatial_node_create(s, SPATIAL_NODE_NULL, NULL);
+  spatial_node_destroy(s, removed);
+  spatial_update(s);
+  CHECK(!s->trav_stack && !s->trav_capacity);
+  CHECK_FLOAT((*spatial_node_world_position(s, roots[31]))[0], 1.0f);
+
+  /* a wide sibling list occupies one stack entry. a following root must
+   * start with its own parent state after the list has drained. */
+  pose.position[0] = 3.0f;
+  for (i = 0u; i < 256u; i++) {
+    children[i] = spatial_node_create(s, roots[0], &pose);
+  }
+
+  version = spatial_node_get_version(s, children[0]);
+  pose.position[0] = 5.0f;
+  spatial_node_set_local(s, roots[0], &pose);
+  pose.position[0] = 9.0f;
+  spatial_node_set_local(s, roots[1], &pose);
+  spatial_update(s);
+
+  capacity = s->trav_capacity;
+  CHECK(capacity && capacity < 256u);
+  CHECK(spatial_node_get_version(s, children[0]) == version + 1u);
+  CHECK_FLOAT((*spatial_node_world_position(s, roots[1]))[0], 9.0f);
+  for (i = 0u; i < 256u; i++) {
+    CHECK_FLOAT((*spatial_node_world_position(s, children[i]))[0], 8.0f);
+  }
+
+  /* each branch leaves a sibling pending while the first child descends. */
+  parent = roots[2];
+  pose.position[0] = 1.0f;
+  for (i = 0u; i < 160u; i++) {
+    children[i] = spatial_node_create(s, parent, &pose);
+    parent      = spatial_node_create(s, parent, &pose);
+  }
+
+  spatial_update(s);
+  pose.position[0] = 2.0f;
+  spatial_node_set_local(s, roots[2], &pose);
+  spatial_update(s);
+
+  CHECK(s->trav_capacity > capacity && s->trav_capacity < s->capacity);
+  CHECK_FLOAT((*spatial_node_world_position(s, parent))[0], 162.0f);
+  for (i = 0u; i < 160u; i++) {
+    CHECK_FLOAT((*spatial_node_world_position(s, children[i]))[0], 3.0f + i);
+  }
+  spatial_space_destroy(s);
+}
+
 TEST(parallel_update) {
   /* Build many disjoint dirty-root subtrees and verify parallel dispatch
    * produces the same world poses as sequential. */
@@ -592,6 +655,7 @@ TEST(parallel_update) {
   int              i;
 
   spatial_space_enable_parallel(s, 4);
+  spatial_space_set_parallel_threshold(s, 2u);
 
   step.position[0] = 1.0f;
   for (i = 0; i < n; i++) {
@@ -830,6 +894,7 @@ int main(void) {
 #if SPATIAL_TEST_HAS_PTHREAD
   RUN(mt_writer_disjoint);
 #endif
+  RUN(pending_children);
   RUN(parallel_update);
   RUN(basic_hierarchy_2d);
   RUN(rotation_2d);
