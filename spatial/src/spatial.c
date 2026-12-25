@@ -808,6 +808,8 @@ void
 spatial__traverse_iter(spatial_space_t      *space,
                        spatial_node_t        start,
                        spatial__trav_ctx_t  *ctx) {
+  static const mat4 identity = GLM_MAT4_IDENTITY_INIT;
+
   spatial__trav_t *stack;
   uint32_t         sp = 0;
   const uint32_t   dirty_mask = SPATIAL_NODE_DIRTY_LOCAL | SPATIAL_NODE_DIRTY_WORLD;
@@ -846,35 +848,37 @@ spatial__traverse_iter(spatial_space_t      *space,
                                     && (space->flags[parent.index] & SPATIAL_NODE_WORLD_FROM_MATRIX)))) {
       mat4           local, world;
       spatial_pose_t wp;
-      mat4          *matrix;
+      vec4          *matrix;
 
       /* composing from a decomposed parent pose would lose shear. */
       if (flags & SPATIAL_NODE_HAS_MATRIX) {
-        matrix = &space->matrix_overrides[idx]->local;
+        matrix = space->matrix_overrides[idx]->local;
       } else {
         spatial__pose_slots_to_mat4(space->local_positions[idx],
                                     space->local_rotations[idx],
                                     space->local_scales[idx],
                                     local);
-        matrix = &local;
+        matrix = local;
       }
 
-      if (spatial_node_is_null(parent))
-        glm_mat4_copy(*matrix, world);
-      else
-        glm_mat4_mul(space->world_matrices[parent.index], *matrix, world);
+      /* an identity parent leaves the complete local matrix intact. */
+      if (!spatial_node_is_null(parent)
+          && memcmp(space->world_matrices[parent.index], identity, sizeof(mat4))) {
+        glm_mat4_mul(space->world_matrices[parent.index], matrix, world);
+        matrix = world;
+      }
 
       /* translation leaves rotation and scale intact. a pending physics
        * write can change the pose before its matrix has been refreshed. */
       if ((space->flags[idx] & SPATIAL_NODE_WORLD_FROM_MATRIX)
           && !(flags & SPATIAL_NODE_DIRTY_WORLD)
-          && world[0][0] == space->world_matrices[idx][0][0]
-          && !memcmp(world, space->world_matrices[idx], 3u * sizeof(vec4))) {
-        glm_vec4_copy(world[3], space->world_matrices[idx][3]);
-        glm_vec3_copy(world[3], space->world_positions[idx]);
+          && matrix[0][0] == space->world_matrices[idx][0][0]
+          && !memcmp(matrix, space->world_matrices[idx], 3u * sizeof(vec4))) {
+        glm_vec4_copy(matrix[3], space->world_matrices[idx][3]);
+        glm_vec3_copy(matrix[3], space->world_positions[idx]);
       } else {
-        glm_mat4_copy(world, space->world_matrices[idx]);
-        spatial_mat4_to_pose(world, &wp);
+        glm_mat4_copy(matrix, space->world_matrices[idx]);
+        spatial_mat4_to_pose(matrix, &wp);
         glm_vec3_copy(wp.position, space->world_positions[idx]);
         glm_quat_copy(wp.rotation, space->world_rotations[idx]);
         glm_vec3_copy(wp.scale, space->world_scales[idx]);

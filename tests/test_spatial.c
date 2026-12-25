@@ -241,7 +241,7 @@ TEST(inherited_matrix) {
 
 TEST(matrix_override) {
   spatial_space_t *s      = spatial_space_create(8);
-  mat4             skew, world;
+  mat4             skew, world, inherited;
   spatial_pose_t   base = SPATIAL_POSE_IDENTITY;
   spatial_pose_t   actual, expected;
   spatial_node_t   parent, child;
@@ -293,6 +293,24 @@ TEST(matrix_override) {
   CHECK(spatial_node_get_world(s, child, &actual));
   CHECK_FLOAT(actual.scale[0], expected.scale[0]);
   CHECK_FLOAT(actual.rotation[2], expected.rotation[2]);
+
+  /* return to identity, then change only a late entry in the parent.
+   * both routes must preserve every component of the child's shear. */
+  base = (spatial_pose_t)SPATIAL_POSE_IDENTITY;
+  spatial_node_set_local(s, parent, &base);
+  spatial_update(s);
+  CHECK(spatial_node_get_world_matrix(s, child, world));
+  CHECK(memcmp(world, skew, sizeof(mat4)) == 0);
+
+  base.scale[2] = 3.0f;
+  spatial_node_set_local(s, parent, &base);
+  spatial_update(s);
+  CHECK(spatial_node_get_world_matrix(s, parent, inherited));
+  glm_mat4_mul(inherited, skew, inherited);
+  CHECK(spatial_node_get_world_matrix(s, child, world));
+  CHECK(memcmp(world, inherited, sizeof(mat4)) == 0);
+  CHECK(spatial_node_get_world(s, child, &actual));
+  CHECK_FLOAT(actual.scale[2], 3.0f);
 
   /* Clear override -> falls back to pose path. */
   spatial_node_clear_matrix(s, child);
