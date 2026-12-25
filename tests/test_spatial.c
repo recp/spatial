@@ -140,6 +140,7 @@ TEST(deep_hierarchy) {
   }
 
   spatial_update(s);
+  CHECK(!s->trav_stack && !s->trav_capacity);
   spatial_node_get_world(s, leaf, &w);
   CHECK_FLOAT(w.position[0], (float)depth);
 
@@ -581,10 +582,11 @@ TEST(mt_writer_disjoint) {
 #endif /* SPATIAL_TEST_HAS_PTHREAD */
 
 TEST(pending_children) {
+  mat4             matrix = GLM_MAT4_IDENTITY_INIT;
   spatial_pose_t   pose = SPATIAL_POSE_IDENTITY;
   spatial_space_t *s;
   spatial_node_t   roots[32], children[256], parent, removed;
-  uint32_t         i, capacity, version;
+  uint32_t         i, version;
 
   s = spatial_space_create(4096u);
   CHECK(s);
@@ -600,8 +602,7 @@ TEST(pending_children) {
   CHECK(!s->trav_stack && !s->trav_capacity);
   CHECK_FLOAT((*spatial_node_world_position(s, roots[31]))[0], 1.0f);
 
-  /* a wide sibling list occupies one stack entry. a following root must
-   * start with its own parent state after the list has drained. */
+  /* walk a wide leaf list without scratch, then start a new root. */
   pose.position[0] = 3.0f;
   for (i = 0u; i < 256u; i++) {
     children[i] = spatial_node_create(s, roots[0], &pose);
@@ -614,13 +615,23 @@ TEST(pending_children) {
   spatial_node_set_local(s, roots[1], &pose);
   spatial_update(s);
 
-  capacity = s->trav_capacity;
-  CHECK(capacity && capacity < 256u);
+  CHECK(!s->trav_stack && !s->trav_capacity);
   CHECK(spatial_node_get_version(s, children[0]) == version + 1u);
   CHECK_FLOAT((*spatial_node_world_position(s, roots[1]))[0], 9.0f);
   for (i = 0u; i < 256u; i++) {
     CHECK_FLOAT((*spatial_node_world_position(s, children[i]))[0], 8.0f);
   }
+
+  /* a matrix override advances its version on every visit. updating a
+   * different subtree must skip this sibling even with a clean parent. */
+  spatial_node_set_matrix(s, children[0], matrix);
+  spatial_update(s);
+  version = spatial_node_get_version(s, children[0]);
+  pose.position[0] = 4.0f;
+  spatial_node_set_local(s, children[255], &pose);
+  spatial_update(s);
+  CHECK_FLOAT((*spatial_node_world_position(s, children[255]))[0], 9.0f);
+  CHECK(spatial_node_get_version(s, children[0]) == version);
 
   /* each branch leaves a sibling pending while the first child descends. */
   parent = roots[2];
@@ -635,7 +646,7 @@ TEST(pending_children) {
   spatial_node_set_local(s, roots[2], &pose);
   spatial_update(s);
 
-  CHECK(s->trav_capacity > capacity && s->trav_capacity < s->capacity);
+  CHECK(s->trav_capacity >= 160u && s->trav_capacity < s->capacity);
   CHECK_FLOAT((*spatial_node_world_position(s, parent))[0], 162.0f);
   for (i = 0u; i < 160u; i++) {
     CHECK_FLOAT((*spatial_node_world_position(s, children[i]))[0], 3.0f + i);

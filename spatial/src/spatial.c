@@ -844,33 +844,40 @@ spatial__traverse_roots(spatial_space_t     *space,
   static const mat4 identity = GLM_MAT4_IDENTITY_INIT;
 
   spatial__trav_t *stack = ctx->stack;
+  spatial__trav_t  current = {0};
+  spatial_node_t   parent = SPATIAL_NODE_NULL;
   uint32_t         sp = 0;
 
-  /* compaction has validated the roots. a root never follows its own
-   * sibling link, which may lead outside this worker's range. */
-  while (sp || first < end) {
-    spatial__trav_t e;
-    spatial_node_t  child, parent, sibling;
-    uint32_t        idx, flags;
-    bool            changed;
+  /* a root's sibling may be outside this worker's range. only
+   * descendants can continue along their sibling list. */
+  for (;;) {
+    spatial_node_t child, sibling;
+    uint32_t       idx, flags;
+    bool           changed;
 
-    if (sp) {
-      e       = stack[sp - 1u];
-      sibling = space->next_siblings[e.node.index];
-      if (spatial_node_is_null(sibling))
-        sp--;
-      else
-        stack[sp - 1u].node = sibling;
+    if (!sp && spatial_node_is_null(current.node)) {
+      if (first == end)
+        break;
+
+      current = (spatial__trav_t){ space->dirty_roots[first++], 0u };
+      parent  = space->parents[current.node.index];
+      sibling = SPATIAL_NODE_NULL;
     } else {
-      e = (spatial__trav_t){ space->dirty_roots[first++], 0u };
+      if (spatial_node_is_null(current.node)) {
+        current = stack[--sp];
+        parent  = space->parents[current.node.index];
+      }
+
+      sibling = space->next_siblings[current.node.index];
     }
 
-    idx   = e.node.index;
+    idx   = current.node.index;
     flags = space->flags[idx];
-    if (SPATIAL_UNLIKELY(!(flags & SPATIAL_NODE_ALIVE)))
+    if (SPATIAL_UNLIKELY(!(flags & SPATIAL_NODE_ALIVE))) {
+      current.node = sibling;
       continue;
+    }
 
-    parent = space->parents[idx];
     flags &= ~SPATIAL_NODE_WORLD_FROM_MATRIX;
 
     /* physics owns the world pose even when the local transform is a matrix.
@@ -953,7 +960,7 @@ spatial__traverse_roots(spatial_space_t     *space,
                                new_p, new_q, new_s);
       }
 
-      changed = e.parent_changed
+      changed = current.parent_changed
              || (flags & spatial_dirty_mask)
              || spatial__pose_slots_differ(space->world_positions[idx],
                                            space->world_rotations[idx],
@@ -975,15 +982,24 @@ spatial__traverse_roots(spatial_space_t     *space,
 
     space->flags[idx] = flags & ~spatial_dirty_mask;
 
-    /* one cursor per sibling list, regardless of its width. */
+    /* leaves continue directly. only a descent defers a sibling. */
     child = space->first_children[idx];
-    if (!spatial_node_is_null(child)) {
+    if (spatial_node_is_null(child)) {
+      current.node = sibling;
+      continue;
+    }
+
+    if (!spatial_node_is_null(sibling)) {
       if (SPATIAL_UNLIKELY(sp >= ctx->capacity)) {
         spatial__ctx_grow(ctx);
         stack = ctx->stack;
       }
-      stack[sp++] = (spatial__trav_t){ child, changed ? 1u : 0u };
+      stack[sp++] = (spatial__trav_t){ sibling, current.parent_changed };
     }
+
+    parent                 = current.node;
+    current.node           = child;
+    current.parent_changed = changed;
   }
 }
 
