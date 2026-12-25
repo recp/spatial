@@ -252,6 +252,16 @@ TEST(translated_matrix_child) {
   root  = spatial_node_create(s, SPATIAL_NODE_NULL, NULL);
   child = spatial_node_create(s, root, NULL);
 
+  /* multiplying by identity can turn a negative zero into positive zero. */
+  glm_mat4_identity(parent);
+  spatial_node_set_matrix(s, root, parent);
+  pose.position[0] = -0.0f;
+  spatial_node_set_local(s, child, &pose);
+  spatial_update(s);
+
+  CHECK(spatial_node_get_world_matrix(s, child, world));
+  CHECK(memcmp(world[3], pose.position, sizeof(vec3)) == 0);
+
   /* preserve shear, reflection and the fourth row of a matrix parent. */
   parent[1][0] = 0.5f;
   parent[2][2] = -2.0f;

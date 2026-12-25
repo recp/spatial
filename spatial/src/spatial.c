@@ -835,14 +835,30 @@ spatial_node_clear_matrix(spatial_space_t *space, spatial_node_t handle) {
 /* Update traversal (iterative, explicit stack).                    */
 /* ============================================================== */
 
+/* returning local for a root or an exact identity parent preserves
+ * the override's original decomposition and the sign of zero. */
+static SPATIAL_INLINE
+vec4*
+spatial__compose_matrix(const spatial_space_t *space,
+                        spatial_node_t         parent,
+                        mat4                   local,
+                        mat4                   world) {
+  static const mat4 identity = GLM_MAT4_IDENTITY_INIT;
+
+  if (spatial_node_is_null(parent)
+      || !memcmp(space->world_matrices[parent.index], identity, sizeof(mat4)))
+    return local;
+
+  glm_mat4_mul(space->world_matrices[parent.index], local, world);
+  return world;
+}
+
 static
 void
 spatial__traverse_roots(spatial_space_t     *space,
                         uint32_t             first,
                         uint32_t             end,
                         spatial__trav_ctx_t *ctx) {
-  static const mat4 identity = GLM_MAT4_IDENTITY_INIT;
-
   spatial__trav_t *stack = ctx->stack;
   spatial__trav_t  current = {0};
   spatial_node_t   parent = SPATIAL_NODE_NULL;
@@ -897,27 +913,25 @@ spatial__traverse_roots(spatial_space_t     *space,
       spatial_pose_t wp;
       vec4          *matrix;
 
-      /* composing from a decomposed parent pose would lose shear. */
-      matrix = local;
+      /* keep the pose matrix on the stack until composition. rebuilding
+       * the parent from its pose would discard shear and projective terms. */
       if (flags & SPATIAL_NODE_HAS_MATRIX) {
-        matrix = space->matrix_overrides[idx]->local;
-      } else if (!memcmp(space->local_rotations[idx], GLM_QUAT_IDENTITY, sizeof(versor))
-                 && !memcmp(space->local_scales[idx], GLM_VEC3_ONE, sizeof(vec3))) {
-        /* use the exact local translation before composing with the
-         * full parent matrix, including shear and projective terms. */
-        glm_translate_make(local, space->local_positions[idx]);
+        matrix = spatial__compose_matrix(space,
+                                         parent,
+                                         space->matrix_overrides[idx]->local,
+                                         world);
       } else {
-        spatial__pose_slots_to_mat4(space->local_positions[idx],
-                                    space->local_rotations[idx],
-                                    space->local_scales[idx],
-                                    local);
-      }
+        if (!memcmp(space->local_rotations[idx], GLM_QUAT_IDENTITY, sizeof(versor))
+            && !memcmp(space->local_scales[idx], GLM_VEC3_ONE, sizeof(vec3))) {
+          glm_translate_make(local, space->local_positions[idx]);
+        } else {
+          spatial__pose_slots_to_mat4(space->local_positions[idx],
+                                      space->local_rotations[idx],
+                                      space->local_scales[idx],
+                                      local);
+        }
 
-      /* an identity parent leaves the complete local matrix intact. */
-      if (!spatial_node_is_null(parent)
-          && memcmp(space->world_matrices[parent.index], identity, sizeof(mat4))) {
-        glm_mat4_mul(space->world_matrices[parent.index], matrix, world);
-        matrix = world;
+        matrix = spatial__compose_matrix(space, parent, local, world);
       }
 
       /* only an uncomposed override still has the setter's decomposition.
