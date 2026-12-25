@@ -216,6 +216,28 @@ wall time. The rotating workload paid for the extra comparison (91.83 →
 93.38 µs combined median). Compare a mixed trace before changing the cutoff
 or introducing separate translation storage.
 
+### Dirty root traversal
+
+After compaction, the 3D update walks a range of valid roots per dispatch.
+Only child lists need scratch. Each stack entry carries the next sibling and
+the parent's change bit. Roots never follow their own sibling links across
+worker ranges. Children run in list order, with parents visited first.
+Storage grows with pending branches and stays with the worker or space.
+
+Skipping the root push alone helped flat scenes. Avoiding stores during
+compaction added little in combination. Pushing all children at once took
+eight allocations for 6,912 siblings. A single cursor took one (768 bytes).
+For 65,536 independent roots, four workers retained 0 instead of 6 MiB of
+traversal scratch.
+
+On Apple M6, synchronize four independent scenes after translating 1,728
+objects each. Across 11,264 steps per version the slowest scene update took
+39.83/59.75/80.75 → 32.13/46.29/62.58 µs at p50/p95/p99. The same worker's
+thread CPU p99 fell from 60.04 to 46.08 µs. Two labels for the baseline gave
+66.13 and 69.42 µs wall p99 in separate control runs. A serial 1,728-node
+chain with a local pose edit regressed at p99 (31.63 → 37.08 µs). Check
+chain CPU tails alongside wide trees before changing child dispatch again.
+
 ## Dependencies
 
 - [cglm](https://github.com/recp/cglm)
