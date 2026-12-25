@@ -170,6 +170,31 @@ MT path.
 | Physics MT dirty (lock-free) | `spatial_node_mark_dirty_mt(s, h, flag)`              | atomic        |
 | Pin pointers for a frame     | `spatial_space_reserve(s, N)`                         | one-time      |
 
+### Matrix edits during animation
+
+`spatial_node_set_matrix` updates the local pose immediately. The world pose
+becomes available after `spatial_update`. A root or a child of an exact identity
+matrix can reuse that local decomposition for the current traversal. A later
+local edit, including a direct array write marked `SPATIAL_NODE_DIRTY_LOCAL`,
+keeps the fallback pose independent of the active override. Use
+`spatial_node_get_flags` to read the public dirty bits. The 3D traversal
+distinguishes a pending matrix write inside the existing flags word.
+
+On Apple M6, compare `66da88f` and `d974813` with 1,728 rotating matrices
+under an identity parent. Alternate the setter and update together in ABBA
+order and reverse the assignment on alternate runs. After 40 warmups per
+process, 9,828 timed updates per version gave scene propagation and bounds
+p50/p95/p99 of 34.21/77.54/128.42 → 26.58/60.92/106.42 µs. Including inverse
+updates, BVH refit, Metal write and a measurement copy gave 70.58/149.54/209.79
+→ 62.79/135.58/196.63 µs. Matrix writes precede both intervals.
+
+The translation-only median stayed near 56 µs combined. At four independent
+CPU workers the slowest scene's translation p99 rose from 60.63 to 69.58 µs.
+Checking the old world basis before the pending pose in a separate
+translation trial raised the four-worker p99 from 103.50 to 115.71 µs.
+Keep the pose check first. Include rotating ancestors, shear and CPU
+scheduling gaps in the next translation trial.
+
 ## Dependencies
 
 - [cglm](https://github.com/recp/cglm)
