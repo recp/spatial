@@ -1014,7 +1014,8 @@ spatial__traverse_roots(spatial_space_t     *space,
  * 128 is a conservative middle where mixed workloads still win. Users
  * can override via spatial_space_set_parallel_threshold(). */
 #define SPATIAL_PARALLEL_THRESHOLD_DEFAULT 128
-#define SPATIAL_WORK_CHUNK                   8
+#define SPATIAL_MIN_WORK_CHUNK             8u
+#define SPATIAL_CHUNKS_PER_WORKER          8u
 
 typedef struct spatial__worker_t {
   spatial_thread_t       *thread;
@@ -1025,6 +1026,7 @@ typedef struct spatial__worker_t {
 typedef struct spatial__pool_t {
   spatial__worker_t      *workers;
   uint32_t                worker_count;
+  uint32_t                chunk;
 
   spatial_thread_mutex_t  mutex;
   spatial_thread_cond_t   work_cv;
@@ -1032,7 +1034,7 @@ typedef struct spatial__pool_t {
 
   uint32_t                next_work;
   uint32_t                work_total;
-  uint32_t                workers_done;
+  uint32_t                completed;
   bool                    shutdown;
 
   spatial_space_t        *space;
@@ -1041,36 +1043,43 @@ typedef struct spatial__pool_t {
 static
 void
 spatial__worker_main(void *arg) {
-  spatial__worker_t *w    = (spatial__worker_t *)arg;
-  spatial__pool_t   *pool = w->pool;
+  spatial__worker_t *w;
+  spatial__pool_t   *pool;
+  uint32_t           start, end, count;
+
+  w    = (spatial__worker_t *)arg;
+  pool = w->pool;
+
+  /* report the last range and claim the next under the same lock. */
+  spatial_thread_mutex_lock(&pool->mutex);
 
   for (;;) {
-    uint32_t start, end;
-
-    /* Grab a chunk of roots per lock to amortize mutex overhead. */
-    spatial_thread_mutex_lock(&pool->mutex);
     while (!pool->shutdown && pool->next_work >= pool->work_total) {
       spatial_thread_cond_wait(&pool->work_cv, &pool->mutex);
     }
-    if (pool->shutdown) {
-      spatial_thread_mutex_unlock(&pool->mutex);
+
+    if (pool->shutdown)
       break;
-    }
+
     start = pool->next_work;
-    end   = start + SPATIAL_WORK_CHUNK;
-    if (end > pool->work_total) end = pool->work_total;
+    count = pool->work_total - start;
+
+    if (count > pool->chunk)
+      count = pool->chunk;
+
+    end             = start + count;
     pool->next_work = end;
     spatial_thread_mutex_unlock(&pool->mutex);
 
     spatial__traverse_roots(pool->space, start, end, &w->ctx);
 
     spatial_thread_mutex_lock(&pool->mutex);
-    pool->workers_done += (end - start);
-    if (pool->workers_done >= pool->work_total) {
+    pool->completed += count;
+    if (pool->completed == pool->work_total)
       spatial_thread_cond_signal(&pool->done_cv);
-    }
-    spatial_thread_mutex_unlock(&pool->mutex);
   }
+
+  spatial_thread_mutex_unlock(&pool->mutex);
 }
 
 static
@@ -1124,14 +1133,25 @@ spatial__pool_destroy(struct spatial__pool_t *p) {
 static
 void
 spatial__pool_dispatch(spatial__pool_t *p, uint32_t total) {
-  if (total == 0) return;
+  uint32_t chunk;
+
+  if (!total)
+    return;
+
+  /* leave enough ranges to balance uneven subtrees. small dispatches
+   * keep the minimum batch to amortize the lock. */
+  chunk = total / p->worker_count / SPATIAL_CHUNKS_PER_WORKER;
+  if (chunk < SPATIAL_MIN_WORK_CHUNK)
+    chunk = SPATIAL_MIN_WORK_CHUNK;
 
   spatial_thread_mutex_lock(&p->mutex);
-  p->next_work    = 0;
-  p->work_total   = total;
-  p->workers_done = 0;
+  p->next_work  = 0;
+  p->work_total = total;
+  p->completed  = 0;
+  p->chunk      = chunk;
+
   spatial_thread_cond_broadcast(&p->work_cv);
-  while (p->workers_done < total) {
+  while (p->completed < total) {
     spatial_thread_cond_wait(&p->done_cv, &p->mutex);
   }
   spatial_thread_mutex_unlock(&p->mutex);

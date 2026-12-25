@@ -657,14 +657,16 @@ TEST(pending_children) {
 TEST(parallel_update) {
   /* Build many disjoint dirty-root subtrees and verify parallel dispatch
    * produces the same world poses as sequential. */
-  spatial_space_t *s = spatial_space_create(256);
+  enum { n = 331 };
   spatial_pose_t   step = SPATIAL_POSE_IDENTITY;
-  spatial_node_t   roots[64];
-  spatial_node_t   children[64];
-  const int        n = 64;
+  spatial_node_t   roots[n], children[n];
   spatial_pose_t   w;
+  spatial_space_t *s;
+  uint32_t         version;
   int              i;
 
+  /* the last range has one root. its descendants must finish too. */
+  s = spatial_space_create(2u * n + 1u);
   spatial_space_enable_parallel(s, 4);
   spatial_space_set_parallel_threshold(s, 2u);
 
@@ -698,6 +700,17 @@ TEST(parallel_update) {
     CHECK_FLOAT(w.position[0], 11.0f);
     CHECK_FLOAT(w.position[1], (float)i * 2.0f);
   }
+
+  /* reuse the pool with fewer roots than workers and a smaller chunk. */
+  version = spatial_node_get_version(s, children[1]);
+  step.position[0] = 20.0f;
+  spatial_node_set_local(s, roots[n - 1], &step);
+  spatial_node_set_local(s, roots[0], &step);
+  spatial_update(s);
+
+  CHECK_FLOAT((*spatial_node_world_position(s, children[n - 1]))[0], 21.0f);
+  CHECK_FLOAT((*spatial_node_world_position(s, children[0]))[0], 21.0f);
+  CHECK(spatial_node_get_version(s, children[1]) == version);
 
   spatial_space_destroy(s);
 }
