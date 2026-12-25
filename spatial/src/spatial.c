@@ -898,14 +898,19 @@ spatial__traverse_roots(spatial_space_t     *space,
       vec4          *matrix;
 
       /* composing from a decomposed parent pose would lose shear. */
+      matrix = local;
       if (flags & SPATIAL_NODE_HAS_MATRIX) {
         matrix = space->matrix_overrides[idx]->local;
+      } else if (!memcmp(space->local_rotations[idx], GLM_QUAT_IDENTITY, sizeof(versor))
+                 && !memcmp(space->local_scales[idx], GLM_VEC3_ONE, sizeof(vec3))) {
+        /* use the exact local translation before composing with the
+         * full parent matrix, including shear and projective terms. */
+        glm_translate_make(local, space->local_positions[idx]);
       } else {
         spatial__pose_slots_to_mat4(space->local_positions[idx],
                                     space->local_rotations[idx],
                                     space->local_scales[idx],
                                     local);
-        matrix = local;
       }
 
       /* an identity parent leaves the complete local matrix intact. */

@@ -240,6 +240,48 @@ TEST(inherited_matrix) {
   spatial_space_destroy(space);
 }
 
+TEST(translated_matrix_child) {
+  mat4             parent = GLM_MAT4_IDENTITY_INIT;
+  mat4             local, expected, world;
+  spatial_pose_t   pose = SPATIAL_POSE_IDENTITY;
+  spatial_space_t *s;
+  spatial_node_t   root, child;
+  uint32_t         i;
+
+  s = spatial_space_create(8u);
+  root  = spatial_node_create(s, SPATIAL_NODE_NULL, NULL);
+  child = spatial_node_create(s, root, NULL);
+
+  /* preserve shear, reflection and the fourth row of a matrix parent. */
+  parent[1][0] = 0.5f;
+  parent[2][2] = -2.0f;
+  parent[2][3] = 0.25f;
+  spatial_node_set_matrix(s, root, parent);
+
+  pose.position[1] = 3.0f;
+  pose.position[2] = 2.0f;
+  for (i = 0u; i < 4u; i++) {
+    if (i == 1u)
+      pose.scale[2] = 1.000001f;
+    if (i == 2u) {
+      pose.scale[2] = 1.0f;
+      glm_quatv(pose.rotation, 0.125f, (vec3){0.0f, 1.0f, 0.0f});
+    }
+    if (i == 3u)
+      glm_quat_identity(pose.rotation);
+
+    spatial_node_set_local(s, child, &pose);
+    spatial_update(s);
+
+    spatial_pose_to_mat4(&pose, local);
+    glm_mat4_mul(parent, local, expected);
+    CHECK(spatial_node_get_world_matrix(s, child, world));
+    CHECK(memcmp(world, expected, sizeof(mat4)) == 0);
+  }
+
+  spatial_space_destroy(s);
+}
+
 TEST(matrix_override) {
   spatial_space_t *s      = spatial_space_create(8);
   mat4             skew, world, inherited;
@@ -905,6 +947,7 @@ int main(void) {
   RUN(matrix_pose_writes);
   RUN(matrix_translation_writes);
   RUN(inherited_matrix);
+  RUN(translated_matrix_child);
   RUN(matrix_and_physics);
   RUN(update_version_bumps);
   RUN(node_version_bumps_on_change);
