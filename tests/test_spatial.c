@@ -517,14 +517,17 @@ TEST(published_roots) {
   spatial_node_set_local(space, parent, &pose);
   spatial_update(space);
   CHECK(space->dirty_count == 0 && space->published_count == 1);
+  CHECK(space->published_steps == 1);
   CHECK(roots == space->dirty_roots && spatial_node_eq(roots[0], parent));
 
+  space->published_steps = 3;
   spatial_space_enable_parallel(space, 2);
   spatial_space_set_parallel_threshold(space, 2);
   spatial_node_set_world_physics(space, other, &pose);
   spatial_node_set_world_physics(space, child, &pose);
   spatial_update(space);
   CHECK(space->dirty_count == 0 && space->published_count == 2);
+  CHECK(space->published_steps == 1);
   CHECK(spatial_node_eq(roots[0], other) && spatial_node_eq(roots[1], child));
 
   spatial_update(space);

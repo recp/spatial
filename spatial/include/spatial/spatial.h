@@ -77,6 +77,7 @@ typedef struct spatial_space_t {
      NULL unless spatial_space_enable_parallel() was called. */
   void            *pool;
   uint32_t         parallel_threshold;
+  uint32_t         published_steps;
 
   uint64_t         update_version;
   uint32_t         space_flags;
@@ -225,8 +226,10 @@ spatial_node_local_scale(const spatial_space_t *s, spatial_node_t h) {
 }
 
 /* after publication, dirty_roots[0..published_count) covers the subtrees
- * visited at update_version. borrow only until the next write. an empty
- * update publishes zero roots. check destroy_version separately for removals. */
+ * visited at update_version. published_steps defaults to one. a fixed-step
+ * producer may extend it when the final roots cover every step in the batch.
+ * borrow only until the next write. an empty update publishes zero roots.
+ * check destroy_version separately for removals. */
 SPATIAL_EXPORT void spatial_update(spatial_space_t *space);
 
 /* Enable parallel spatial_update before the first parallel-capable update.

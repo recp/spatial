@@ -161,9 +161,14 @@ MT path.
 
 After a 3D update, readers can borrow the first `published_count` entries
 of `dirty_roots` until the next write. These roots cover the subtrees visited
-at `update_version`. An idle update publishes zero roots. Check
-`destroy_version` for removals and refresh the full snapshot after missing
-an update. Finish all reads before writers start reusing the queue.
+at `update_version`. An idle update publishes zero roots. Finish all reads
+before writers start reusing the queue.
+
+Each `spatial_update` sets `published_steps` to one. A fixed-step producer
+may set it to the batch length after the last update if its final subtrees
+cover every change in that batch. Only use those roots if `destroy_version`
+matches the snapshot and the unsigned distance from its update version is
+at most `published_steps`. Refresh older snapshots in full.
 
 ### Accessor cheat sheet
 

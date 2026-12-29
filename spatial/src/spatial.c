@@ -1249,6 +1249,7 @@ spatial_update(spatial_space_t * __restrict space) {
 
   /* reuse the compacted queue until the next writer takes its first slot. */
   space->published_count = space->dirty_count;
+  space->published_steps = 1u;
   if (space->dirty_count == 0) {
     space->update_version++;
     return;
