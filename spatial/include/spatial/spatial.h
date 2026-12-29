@@ -80,6 +80,7 @@ typedef struct spatial_space_t {
 
   uint64_t         update_version;
   uint32_t         space_flags;
+  uint32_t         published_count;
 
   /* dirty roots describe live subtrees. deletion also invalidates snapshots
      when a freed slot is reused before the next update. */
@@ -223,7 +224,9 @@ spatial_node_local_scale(const spatial_space_t *s, spatial_node_t h) {
   return &s->local_scales[h.index];
 }
 
-/* Update */
+/* after publication, dirty_roots[0..published_count) covers the subtrees
+ * visited at update_version. borrow only until the next write. an empty
+ * update publishes zero roots. check destroy_version separately for removals. */
 SPATIAL_EXPORT void spatial_update(spatial_space_t *space);
 
 /* Enable parallel spatial_update before the first parallel-capable update.

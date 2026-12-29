@@ -1244,12 +1244,11 @@ spatial_update(spatial_space_t * __restrict space) {
 
   if (!space) return;
 
-  if (space->dirty_count == 0) {
-    space->update_version++;
-    return;
-  }
+  if (space->dirty_count)
+    spatial__compact_dirty(space);
 
-  spatial__compact_dirty(space);
+  /* reuse the compacted queue until the next writer takes its first slot. */
+  space->published_count = space->dirty_count;
   if (space->dirty_count == 0) {
     space->update_version++;
     return;

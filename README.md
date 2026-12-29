@@ -159,6 +159,12 @@ dirty without a lock. The existing `spatial_update` compaction pass
 drops duplicates, so callers never need to check ancestor state in the
 MT path.
 
+After a 3D update, readers can borrow the first `published_count` entries
+of `dirty_roots` until the next write. These roots cover the subtrees visited
+at `update_version`. An idle update publishes zero roots. Check
+`destroy_version` for removals and refresh the full snapshot after missing
+an update. Finish all reads before writers start reusing the queue.
+
 ### Accessor cheat sheet
 
 | use case                     | API                                                   | cost          |

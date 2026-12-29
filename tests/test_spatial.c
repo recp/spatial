@@ -499,6 +499,39 @@ TEST(update_version_bumps) {
   spatial_space_destroy(s);
 }
 
+TEST(published_roots) {
+  spatial_space_t *space;
+  spatial_node_t   parent, child, other;
+  spatial_pose_t   pose = SPATIAL_POSE_IDENTITY;
+  spatial_node_t  *roots;
+
+  space  = spatial_space_create(8);
+  parent = spatial_node_create(space, SPATIAL_NODE_NULL, NULL);
+  child  = spatial_node_create(space, parent, NULL);
+  other  = spatial_node_create(space, SPATIAL_NODE_NULL, NULL);
+  spatial_update(space);
+
+  /* a later parent edit covers the child even if the child was queued first. */
+  roots = space->dirty_roots;
+  spatial_node_set_local(space, child, &pose);
+  spatial_node_set_local(space, parent, &pose);
+  spatial_update(space);
+  CHECK(space->dirty_count == 0 && space->published_count == 1);
+  CHECK(roots == space->dirty_roots && spatial_node_eq(roots[0], parent));
+
+  spatial_space_enable_parallel(space, 2);
+  spatial_space_set_parallel_threshold(space, 2);
+  spatial_node_set_world_physics(space, other, &pose);
+  spatial_node_set_world_physics(space, child, &pose);
+  spatial_update(space);
+  CHECK(space->dirty_count == 0 && space->published_count == 2);
+  CHECK(spatial_node_eq(roots[0], other) && spatial_node_eq(roots[1], child));
+
+  spatial_update(space);
+  CHECK(space->published_count == 0);
+  spatial_space_destroy(space);
+}
+
 TEST(node_version_bumps_on_change) {
   spatial_space_t *s = spatial_space_create(8);
   spatial_node_t   a = spatial_node_create(s, SPATIAL_NODE_NULL, NULL);
@@ -995,6 +1028,7 @@ int main(void) {
   RUN(translated_matrix_child);
   RUN(matrix_and_physics);
   RUN(update_version_bumps);
+  RUN(published_roots);
   RUN(node_version_bumps_on_change);
   RUN(dirty_dedupe);
   RUN(authority_transfer);
